@@ -65,6 +65,13 @@ sealed class Actions
         data.SetData(ClipboardWatcher.SelfFormat, new MemoryStream(new byte[] { 1 })); // so we don't record it again
         var clock = Stopwatch.StartNew();
         var staged = new List<string>();
+        // 0.12.1 · The GDI+ bitmap and the stream behind it must stay alive until SetDataObject
+        // has finished copying them into the system clipboard. The old `using var` disposed them
+        // at the end of the case block, so the DataObject held a released Image; Chromium-based
+        // targets such as 钉钉 then rendered an invalid CF_BITMAP/CF_DIB and reported a corrupted
+        // image even though the raw PNG bytes on the clipboard were fine.
+        System.Drawing.Bitmap? bitmap = null;
+        MemoryStream? bitmapStream = null;
         switch (item.Kind)
         {
             case ClipKind.Image:
@@ -84,9 +91,12 @@ sealed class Actions
                 // decodes PNG/JPEG/GIF/BMP. WebP has no GDI+ decoder, handled below.
                 try
                 {
-                    using var ms = new MemoryStream(bytes);
-                    using var bmp = new System.Drawing.Bitmap(ms);
-                    data.SetImage(bmp);
+                    // Keep both alive: DataObject.SetImage stores the Image reference and the
+                    // stream is its backing store. They are disposed in the finally block after
+                    // Clipboard.SetDataObject has copied the data into the system clipboard.
+                    bitmapStream = new MemoryStream(bytes);
+                    bitmap = new System.Drawing.Bitmap(bitmapStream);
+                    data.SetImage(bitmap);
                     placed = true;
                     staged.Add("CF_BITMAP");
                 }
@@ -143,7 +153,13 @@ sealed class Actions
                     ("bytes", bytes.Length), ("transcoded", transcoded),
                     ("standard_mime", mime ?? "none"),
                     ("formats", string.Join(",", staged)), ("ok", placed));
-                if (!placed) { Notify?.Invoke(S.CopyFailed); return false; }
+                if (!placed)
+                {
+                    bitmap?.Dispose();
+                    bitmapStream?.Dispose();
+                    Notify?.Invoke(S.CopyFailed);
+                    return false;
+                }
                 break;
             case ClipKind.Files:
                 var files = new StringCollection();
@@ -186,6 +202,14 @@ sealed class Actions
                 ("hint", "CLIPBRD_E_CANT_OPEN: clipboard held by another app"));
             Notify?.Invoke(S.CopyFailed);
             return false;
+        }
+        finally
+        {
+            // 0.12.1 · Release only now: as long as SetImage stored the reference, the bitmap and
+            // its backing stream must remain valid through SetDataObject. Releasing them earlier
+            // left 钉钉 / Chromium rendering a corrupted CF_BITMAP/CF_DIB on paste.
+            bitmap?.Dispose();
+            bitmapStream?.Dispose();
         }
     }
 
