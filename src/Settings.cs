@@ -54,6 +54,10 @@ sealed class Settings
     public string CardColor { get; set; } = "auto";        // auto, or a #RRGGBB card colour
     public int RopeSag { get; set; } = 4;                  // 0..48, the rope's dip in DIPs
     public int CardSizePercent { get; set; } = 100;        // 70..150
+    // 0.14.0 · visual styles only. Geometry (Sag / PegDrop / card positions) is unchanged so
+    // switching styles can never move a card or change the hit area.
+    public string LineStyle { get; set; } = LineStyles.Hemp; // hemp | thread | dashed
+    public string PegStyle { get; set; } = PegStyles.Wood;   // wood | metal | dot
 
     // 0.7.0 · colour cards by content type and splice the rope's gradient from the cards
     // currently hanging in the viewport. Defaults keep an upgraded install looking exactly

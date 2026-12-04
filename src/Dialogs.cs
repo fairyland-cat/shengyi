@@ -367,7 +367,10 @@ sealed class SettingsWindow : ChromeWindow
         tagging.Changed += () => Result.SmartTagging = tagging.IsOn;
         var startup = new Toggle(startWithWindows);
         startup.Changed += () => StartWithWindows = startup.IsOn;
-        var max = Fields.Stepper(Result.MaxItems, 50, 2000, 50, v => Result.MaxItems = v);
+        // 0.14.0 · journalled storage + incremental index make five figures practical; an
+        // editable box replaces the old 50..2000 stepper so 10,000 is a few keystrokes away.
+        var max = Fields.NumberStepper(Math.Clamp(Result.MaxItems, 50, 50000), 50, 50000,
+            v => Result.MaxItems = v, S.ItemsUnit);
         var retention = new Segmented(Math.Max(0, Array.IndexOf(RetentionChoices, Result.RetentionDays)),
             RetentionChoices.Select(d => d == 0 ? S.Never : string.Format(S.Days, d)).ToArray()) { HorizontalAlignment = HorizontalAlignment.Stretch };
         retention.Changed += () => Result.RetentionDays = RetentionChoices[retention.Selected];
@@ -484,6 +487,35 @@ sealed class SettingsWindow : ChromeWindow
         themeBox.SelectionChanged += (_, _) =>
         {
             Result.ThemeName = Theme.Names[Math.Clamp(themeBox.SelectedIndex, 0, Theme.Names.Length - 1)];
+            Refresh();
+        };
+
+        // 0.14.0 · line / peg styles are pure drawing choices; the preview updates immediately.
+        ComboBox StyleBox(string[] labels, int selected) => new()
+        {
+            Width = 210,
+            FontSize = 12.5,
+            ItemsSource = labels,
+            SelectedIndex = selected,
+            Foreground = Theme.B(Theme.Ink),
+            Background = Theme.B(Theme.P.Surface),
+            BorderBrush = Theme.B(Theme.Line),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(7, 5, 7, 5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        var lineBox = StyleBox(S.LineStyleNames,
+            Math.Max(0, Array.IndexOf(LineStyles.Names, LineStyles.Normalize(Result.LineStyle))));
+        lineBox.SelectionChanged += (_, _) =>
+        {
+            Result.LineStyle = LineStyles.Names[Math.Clamp(lineBox.SelectedIndex, 0, LineStyles.Names.Length - 1)];
+            Refresh();
+        };
+        var pegBox = StyleBox(S.PegStyleNames,
+            Math.Max(0, Array.IndexOf(PegStyles.Names, PegStyles.Normalize(Result.PegStyle))));
+        pegBox.SelectionChanged += (_, _) =>
+        {
+            Result.PegStyle = PegStyles.Names[Math.Clamp(pegBox.SelectedIndex, 0, PegStyles.Names.Length - 1)];
             Refresh();
         };
 
@@ -612,6 +644,8 @@ sealed class SettingsWindow : ChromeWindow
         cardColorHint = cardColorRow.Children.Count > 1 ? cardColorRow.Children[1] as TextBlock : null;
         left.Children.Add(Spaced(Card(S.SectionAppearance,
             Stacked(S.ThemeTitle, S.ThemeNote, themeBox),
+            Stacked(S.LineStyleTitle, S.LineStyleNote, lineBox),
+            Stacked(S.PegStyleTitle, S.PegStyleNote, pegBox),
             Stacked(S.AccentTitle, S.AccentNote, accentSwatches),
             cardColorRow,
             Row(S.CardColorCustom, null, hexField))));

@@ -168,8 +168,14 @@ sealed class ClipStore : IDisposable
     public static string Root { get; set; } = Settings.DataDir; // --shots points this at sample data
     public static string ImageDir => Path.Combine(Root, "Images");
     static string IndexPath => Path.Combine(Root, "clips.json");
+    static string JournalPath => Path.Combine(Root, "clips.journal");
 
     public ObservableCollection<ClipItem> Items { get; } = new();
+    // 0.14.0 · O(1) dedupe and O(1) budget checks. All three are rebuilt on load and kept in
+    // step on every mutation; Sweep only walks the whole list when a budget is actually exceeded.
+    readonly Dictionary<string, ClipItem> byHash = new(StringComparer.Ordinal);
+    int unpinnedCount;
+    ClipItem? oldestUnpinned;
     public event Action<ClipItem>? Bumped;  // copied again: moved back to the front
     public event Action<ClipItem>? Updated; // pinned or edited: its card needs redrawing
     public event Action? UsageReset;       // statistics cleared: re-sort right away
@@ -233,6 +239,8 @@ sealed class ClipStore : IDisposable
     {
         foreach (var item in Items) Retag(item, force: true);
         Version++;                 // tags are part of the indexed metadata
+        Index.Reset(Items);
+        ForceCompact();            // every card's tags changed; a snapshot is cheaper than N deltas
         ScheduleSave();
     }
 
@@ -242,8 +250,8 @@ sealed class ClipStore : IDisposable
     readonly Func<Settings> settings;
     readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
     // 0.12.0 · every take (copy/paste/drag) reset a 500 ms timer that rewrote the whole history.
-    // 2 s collapses a burst of takes into one atomic write; Dispose() still calls Save() directly,
-    // so exiting never leaves unsaved changes. The file is small (<= MaxItems) so this is pure win.
+    // 2 s collapses a burst of takes into one write. Since 0.14.0 that write is a small journal
+    // delta; a full snapshot is taken only at startup, on Dispose or after 500 deltas / 4 MB.
     readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(2000) };
     readonly DispatcherTimer sweepTimer = new() { Interval = TimeSpan.FromHours(1) };
     readonly Dictionary<string, DispatcherTimer> pending = new(StringComparer.OrdinalIgnoreCase);
@@ -258,8 +266,14 @@ sealed class ClipStore : IDisposable
         Items.CollectionChanged += (_, _) => Version++; // add / remove / move invalidates the index
         Load();
         ImportOldLine();
+        ReplayJournal();
         RecomputeUsage();
+        RebuildLookup();
+        Index.Reset(Items);
         Sweep();
+        // Snapshot + empty journal is the normal state after startup; any replayed or swept
+        // change is persisted now so a later crash cannot depend on the delta log.
+        ForceCompact();
         sweepTimer.Start();
 
         // Notices edits saved by Paint and images deleted by hand.
@@ -271,14 +285,50 @@ sealed class ClipStore : IDisposable
         watcher.EnableRaisingEvents = true;
     }
 
+    void RebuildLookup()
+    {
+        byHash.Clear();
+        unpinnedCount = 0;
+        oldestUnpinned = null;
+        foreach (var item in Items)
+        {
+            if (!string.IsNullOrEmpty(item.Hash)) byHash[item.Hash] = item;
+            if (item.IsFront) continue;
+            unpinnedCount++;
+            if (oldestUnpinned == null || item.Time < oldestUnpinned.Time) oldestUnpinned = item;
+        }
+    }
+
+    void RefreshOldest()
+    {
+        oldestUnpinned = null;
+        foreach (var item in Items)
+            if (!item.IsFront && (oldestUnpinned == null || item.Time < oldestUnpinned.Time))
+                oldestUnpinned = item;
+    }
+
+    void Unindex(ClipItem item)
+    {
+        if (byHash.TryGetValue(item.Hash, out var found) && ReferenceEquals(found, item)) byHash.Remove(item.Hash);
+    }
+
+    void Rehash(ClipItem item, string oldHash)
+    {
+        if (byHash.TryGetValue(oldHash, out var found) && ReferenceEquals(found, item)) byHash.Remove(oldHash);
+        if (!string.IsNullOrEmpty(item.Hash)) byHash[item.Hash] = item;
+    }
+
     public void Add(ClipItem item, BitmapSource? bitmap = null)
     {
-        var same = Items.FirstOrDefault(i => i.Hash == item.Hash);
+        byHash.TryGetValue(item.Hash, out var same);
         if (same != null)
         {
             same.Time = DateTime.Now;
+            if (ReferenceEquals(same, oldestUnpinned)) RefreshOldest();
             int at = Items.IndexOf(same);
             if (at > 0) Items.Move(at, 0);
+            Queue("update", same); // refresh Time in the snapshot
+            Queue("bump", id: same.Id); // and restore its place at the head on replay
             Bumped?.Invoke(same);
             ScheduleSave();
             return;
@@ -310,6 +360,11 @@ sealed class ClipStore : IDisposable
         }
         item.Time = DateTime.Now;
         Items.Insert(0, item);
+        byHash[item.Hash] = item;
+        unpinnedCount++;
+        if (oldestUnpinned == null) oldestUnpinned = item;
+        Index.Add(item);
+        Queue("add", item);
         Track(item, +1);
         Sweep();
         ScheduleSave();
@@ -318,6 +373,11 @@ sealed class ClipStore : IDisposable
     public void Remove(ClipItem item)
     {
         if (!Items.Remove(item)) return;
+        Queue("remove", id: item.Id);
+        Index.Remove(item);
+        Unindex(item);
+        if (!item.IsFront) unpinnedCount--;
+        if (ReferenceEquals(item, oldestUnpinned)) RefreshOldest();
         Track(item, -1);
         if (item.ImagePath is { } path)
         {
@@ -328,7 +388,11 @@ sealed class ClipStore : IDisposable
 
     public void SetPinned(ClipItem item, bool pinned)
     {
+        bool wasFront = item.IsFront;
         item.Pinned = pinned;
+        if (wasFront != item.IsFront) unpinnedCount += item.IsFront ? -1 : 1;
+        if (item.IsFront && ReferenceEquals(item, oldestUnpinned)) RefreshOldest();
+        Queue("update", item);
         BumpRank();                  // pinned cards always lead the ranking
         Updated?.Invoke(item);
         ScheduleSave();
@@ -346,6 +410,9 @@ sealed class ClipStore : IDisposable
         item.Files = null;
         Retag(item);
         Items.Insert(0, item);
+        byHash[item.Hash] = item;
+        Index.Add(item);
+        Queue("add", item);
         ScheduleSave();
     }
 
@@ -358,6 +425,8 @@ sealed class ClipStore : IDisposable
         item.Html = item.Rtf = null;
         Retag(item);
         Version++;                 // the note's words and tags are indexed
+        Index.Update(item);
+        Queue("update", item);
         Updated?.Invoke(item);
         ScheduleSave();
     }
@@ -380,6 +449,7 @@ sealed class ClipStore : IDisposable
         if (stale > 0) times.RemoveRange(0, stale);
         times.Add(now);
         if (times.Count > MaxUseTimes) times.RemoveRange(0, times.Count - MaxUseTimes);
+        Queue("update", item);
         BumpRank();                  // use count changed: re-sort on the next reveal
         ScheduleSave();
     }
@@ -387,6 +457,7 @@ sealed class ClipStore : IDisposable
     public void ResetUsage()
     {
         foreach (var item in Items) { item.TotalUses = 0; item.UseTimes = null; }
+        ForceCompact();
         BumpRank();
         UsageReset?.Invoke();
         ScheduleSave();
@@ -399,10 +470,14 @@ sealed class ClipStore : IDisposable
         item.Text = text;
         item.Html = item.Rtf = null;
         item.Kind = Classify.Text(text);
+        string oldHash = item.Hash;
         item.Hash = Classify.HashText(text);
+        Rehash(item, oldHash);
         cachedTextBytes += TextSizeOf(item) - before;
         Retag(item);
         Version++;                 // edited text changes the indexed words and tags
+        Index.Update(item);
+        Queue("update", item);
         Updated?.Invoke(item);
         ScheduleSave();
     }
@@ -481,18 +556,25 @@ sealed class ClipStore : IDisposable
     int Sweep(bool apply, Settings? draft = null)
     {
         var s = draft ?? settings();
+        long maxText = Math.Max(1, s.MaxTotalTextBytes);
+        long maxImage = Math.Max(1, s.MaxImageDiskBytes);
         var cutoff = s.RetentionDays > 0 ? DateTime.Now.AddDays(-s.RetentionDays) : DateTime.MinValue;
+
+        // 0.14.0 · all four checks are O(1) now. A normal copy never walks or sorts the history;
+        // the full pass below runs only when a budget is actually over (or a preview asks for it).
+        bool expired = s.RetentionDays > 0 && oldestUnpinned != null && oldestUnpinned.Time < cutoff;
+        bool overCount = unpinnedCount > Math.Max(0, s.MaxItems);
+        if (!expired && !overCount && cachedTextBytes <= maxText && cachedImageBytes <= maxImage) return 0;
+
         var victims = new HashSet<ClipItem>();
         int kept = 0;
-        foreach (var item in Items.ToList())
+        foreach (var item in Items)
         {
             if (item.IsFront) continue;
             if (item.Time < cutoff || ++kept > s.MaxItems) victims.Add(item);
         }
         // Oldest first: when a total is over budget the newest copies are the ones worth keeping.
         long text = cachedTextBytes, image = cachedImageBytes;
-        long maxText = Math.Max(1, s.MaxTotalTextBytes);
-        long maxImage = Math.Max(1, s.MaxImageDiskBytes);
         foreach (var item in Items.Where(i => !i.IsFront && !victims.Contains(i)).OrderBy(i => i.Time))
         {
             bool trim = false;
@@ -525,10 +607,13 @@ sealed class ClipStore : IDisposable
         if (Thumbs.LoadFull(item.ImagePath!) is not { } bmp) return;
         var hash = ImageHash.Of(bmp);
         if (hash == item.Hash) return; // our own write
+        string oldHash = item.Hash;
         item.Hash = hash;
+        Rehash(item, oldHash);
         item.Width = bmp.PixelWidth;
         item.Height = bmp.PixelHeight;
         RecomputeUsage(); // Paint / an editor changed the file behind our back
+        Queue("update", item);
         Updated?.Invoke(item);
         ScheduleSave();
     }
@@ -601,41 +686,123 @@ sealed class ClipStore : IDisposable
         }
     }
 
+    // 0.14.0 · replay deltas written after the last snapshot. Unknown ids are ignored, and
+    // duplicate ops are harmless, so a crash between append and compaction cannot lose or
+    // duplicate a card.
+    void ReplayJournal()
+    {
+        int applied = 0;
+        foreach (var json in Journal.Read(JournalPath))
+        {
+            try
+            {
+                var rec = JsonSerializer.Deserialize<JournalRecord>(json);
+                if (rec == null) continue;
+                if (rec.Op == "clear") { Items.Clear(); applied++; continue; }
+                if (rec.Op is "add" or "update" && rec.Item != null)
+                {
+                    int at = IndexOfId(rec.Item.Id);
+                    if (at < 0) Items.Insert(0, rec.Item); else Items[at] = rec.Item;
+                    applied++;
+                    continue;
+                }
+                if (rec.Id is null) continue;
+                int idx = IndexOfId(rec.Id);
+                if (idx < 0) continue;
+                if (rec.Op == "remove") Items.RemoveAt(idx);
+                else if (rec.Op == "bump" && idx > 0) Items.Move(idx, 0);
+                else continue;
+                applied++;
+            }
+            catch (JsonException je)
+            {
+                Diag.Warn("journal", "bad record skipped", ("error", je.GetType().Name));
+            }
+        }
+        if (applied > 0) Diag.Warn("journal", "deltas replayed", ("count", applied));
+    }
+
+    int IndexOfId(string id)
+    {
+        for (int i = 0; i < Items.Count; i++) if (Items[i].Id == id) return i;
+        return -1;
+    }
+
     // 0.13.0 · rolling backup state. A successful write every 500 saves (or 24h) keeps a
     // recoverable .bak; a failed copy backs off 15 minutes so a full disk can't stall every save.
     const int BackupEverySaves = 500;
+    const int JournalCompactOps = 500;
+    const long JournalCompactBytes = 4L * 1024 * 1024;
     int savesSinceBackup;
+    int journalOps;
+    readonly List<string> pendingJournal = new();
     DateTime lastBackupSuccessUtc = DateTime.MinValue;
     DateTime lastBackupFailureUtc = DateTime.MinValue;
 
-    void Save()
+    void Queue(string op, ClipItem? item = null, string? id = null)
     {
-        var json = JsonSerializer.Serialize(Items.ToList());
+        pendingJournal.Add(JsonSerializer.Serialize(new JournalRecord
+        {
+            Op = op, Id = id ?? item?.Id, Item = op is "add" or "update" ? item : null,
+        }));
+    }
+
+    int FlushJournal()
+    {
+        if (pendingJournal.Count == 0) return 0;
+        int count = pendingJournal.Count;
+        try { Journal.Append(JournalPath, pendingJournal); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Records are idempotent (add dedupes by Id, remove/update/bump are no-ops when absent),
+            // so dropping the batch on a failed write cannot corrupt replay.
+            Diag.Warn("history", "journal append failed", ("error", e.GetType().Name), ("dropped", count));
+        }
+        pendingJournal.Clear();
+        journalOps += count;
+        return count;
+    }
+
+    // Write a fresh snapshot and start a new journal. Called on a schedule, on Dispose, and
+    // immediately after bulk edits that would otherwise need hundreds of delta records.
+    void Compact(bool backupDue)
+    {
+        FlushJournal();
         try
         {
+            var json = JsonSerializer.Serialize(Items.ToList());
             AtomicFile.WriteText(IndexPath, json);
-            savesSinceBackup++;
+            Journal.Clear(JournalPath);
+            journalOps = 0;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Diag.Warn("history", "save failed", ("error", e.GetType().Name));
-            return;
+            Diag.Warn("history", "snapshot write failed", ("error", e.GetType().Name));
+            return; // the journal still holds every delta
         }
-        if (AtomicFile.BackupDue(DateTime.UtcNow, lastBackupSuccessUtc, lastBackupFailureUtc,
-                                 BackupEverySaves, savesSinceBackup))
+        if (!backupDue) return;
+        if (AtomicFile.CopyBackup(IndexPath))
         {
-            if (AtomicFile.CopyBackup(IndexPath))
-            {
-                lastBackupSuccessUtc = DateTime.UtcNow;
-                lastBackupFailureUtc = DateTime.MinValue;
-                savesSinceBackup = 0;
-            }
-            else
-            {
-                lastBackupFailureUtc = DateTime.UtcNow;
-                Diag.Warn("history", "backup failed, backing off 15 min");
-            }
+            lastBackupSuccessUtc = DateTime.UtcNow;
+            lastBackupFailureUtc = DateTime.MinValue;
+            savesSinceBackup = 0;
         }
+        else
+        {
+            lastBackupFailureUtc = DateTime.UtcNow;
+            Diag.Warn("history", "backup failed, backing off 15 min");
+        }
+    }
+
+    void ForceCompact() => Compact(false);
+
+    void Save()
+    {
+        savesSinceBackup += FlushJournal();
+        bool due = AtomicFile.BackupDue(DateTime.UtcNow, lastBackupSuccessUtc, lastBackupFailureUtc,
+                                        BackupEverySaves, savesSinceBackup);
+        if (due || journalOps >= JournalCompactOps || Journal.Bytes(JournalPath) >= JournalCompactBytes)
+            Compact(due);
     }
 
     // The screenshot version kept its photos in Line\; bring them over once.
@@ -663,6 +830,6 @@ sealed class ClipStore : IDisposable
         watcher.Dispose();
         sweepTimer.Stop();
         saveTimer.Stop();
-        Save();
+        Compact(false); // final snapshot; keeps the journal empty for the next launch
     }
 }

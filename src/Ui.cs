@@ -371,6 +371,9 @@ sealed class AppearancePreview : Border
         var fig = new PathFigure { StartPoint = new Point(0, lineTop) };
         fig.Segments.Add(new QuadraticBezierSegment(new Point(W / 2, lineTop + 2 * sag), new Point(W, lineTop), true));
         rope.Data = new PathGeometry(new[] { fig });
+        string lineStyle = LineStyles.Normalize(s.LineStyle);
+        rope.StrokeThickness = LineStyles.Thickness(lineStyle) * 0.8;
+        rope.StrokeDashArray = LineStyles.IsDashed(lineStyle) ? new DoubleCollection { 4, 3 } : null;
 
         var scheme = CardTints.Find(s.CardTintScheme);
         var ropeRgb = scheme?.Rope ?? Theme.RgbOf(p.Rope);
@@ -413,8 +416,15 @@ sealed class AppearancePreview : Border
             Canvas.SetLeft(card, x);
             Canvas.SetTop(card, y);
             var peg = pegs[i];
-            peg.Background = Theme.Peg(p.PegA, p.PegB, p.PegC);
-            Canvas.SetLeft(peg, x + w / 2 - 3);
+            string pegStyle = PegStyles.Normalize(s.PegStyle);
+            var ps = PegStyles.Size(pegStyle);
+            peg.Width = ps.Width * 0.6;
+            peg.Height = ps.Height * 0.64;
+            peg.CornerRadius = new CornerRadius(pegStyle == PegStyles.Dot ? peg.Width / 2 : 2);
+            peg.Background = pegStyle == PegStyles.Metal
+                ? Theme.Vertical(Theme.Mix(p.PegA, Colors.White, 0.5), Theme.Mix(p.PegC, Colors.Black, 0.15))
+                : Theme.B(pegStyle == PegStyles.Dot ? Theme.Mix(p.PegB, p.Accent, 0.25) : p.PegB);
+            Canvas.SetLeft(peg, x + w / 2 - peg.Width / 2);
             Canvas.SetTop(peg, y - 7);
         }
 

@@ -128,6 +128,7 @@ static class S
     public static string SectionHistory => T("History", "历史记录");
     public static string MaxItems => T("Keep at most", "最多保留");
     public static string MaxItemsNote => T("Pinned cards don't count", "固定的卡片不计入");
+    public static string ItemsUnit => T("items", "条");
     public static string Retention => T("Delete after", "自动删除");
     public static string Never => T("Never", "永不");
     public static string Days => T("{0} d", "{0} 天");
@@ -172,6 +173,18 @@ static class S
     {
         T("Warm", "暖纸"), T("Silver", "冷银"), T("Linen", "亚麻"), T("Porcelain", "瓷白"), T("Graphite", "石墨"),
         T("Midnight ink", "暗夜墨色"), T("Cyberpunk", "赛博朋克"),
+    };
+    public static string LineStyleTitle => T("Clothesline", "晾衣绳");
+    public static string LineStyleNote => T("Rope stroke only; the sag and card positions stay the same", "只改变绳子的笔触，弧垂与卡片位置不变");
+    public static string[] LineStyleNames => new[]
+    {
+        T("Hemp rope", "麻绳"), T("Thin thread", "细线"), T("Dashed", "虚线"),
+    };
+    public static string PegStyleTitle => T("Pegs", "夹子");
+    public static string PegStyleNote => T("Pinned cards and sticky notes keep their own distinct look", "固定卡片与便签仍保留各自的区分样式");
+    public static string[] PegStyleNames => new[]
+    {
+        T("Wooden peg", "木夹"), T("Metal clip", "金属夹"), T("Minimal dot", "极简圆点"),
     };
     public static string AccentTitle => T("Accent", "强调色");
     public static string AccentNote => T("Selection ring, link icons and switches", "选中环、链接图标与开关");

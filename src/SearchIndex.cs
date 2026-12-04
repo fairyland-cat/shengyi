@@ -12,8 +12,8 @@ namespace Shengyi;
 // handful of candidates; the final check is always a real substring test, so a match can never be
 // lost. Cards longer than GramLimit get a fallback full scan to stay correct.
 //
-// Rebuilding 2,000 ordinary cards takes a few milliseconds, and only happens when the store
-// version changes — typing in the search box never rebuilds anything.
+// 0.14.0 · postings key on the ClipItem instance, not its position in Items. A copy no longer
+// shifts every index by one, so adds/removes are incremental and only touch one card's grams.
 sealed class SearchIndex
 {
     const int NormLimit = 20000;   // cap per card: a 1 MB copy must not dominate memory
@@ -25,46 +25,71 @@ sealed class SearchIndex
         public string Norm = "";
     }
 
-    readonly List<Entry> entries = new();
-    Dictionary<string, List<int>> postings = new(StringComparer.Ordinal);
+    readonly Dictionary<ClipItem, Entry> byItem = new();
+    Dictionary<string, List<ClipItem>> postings = new(StringComparer.Ordinal);
     // Cards longer than GramLimit aren't fully covered by postings, so a term appearing past the
     // covered head must still be found. Track just those; ordinary cards need no fallback scan.
-    readonly HashSet<int> longCards = new();
+    readonly HashSet<ClipItem> longCards = new();
     int version = -1;
     bool built;
 
-    public int Count => entries.Count;
+    public int Count => byItem.Count;
 
-    public void Refresh(IReadOnlyList<ClipItem> items, int storeVersion)
+    // Full rebuild, used after load and after a bulk re-tag. Normal mutations use Add/Remove/Update.
+    public void Reset(IReadOnlyList<ClipItem> items)
     {
-        if (built && version == storeVersion) return;
-        Rebuild(items);
-        version = storeVersion;
+        byItem.Clear();
+        longCards.Clear();
+        postings = new Dictionary<string, List<ClipItem>>(StringComparer.Ordinal);
+        foreach (var item in items) Insert(item);
         built = true;
     }
 
-    void Rebuild(IReadOnlyList<ClipItem> items)
+    // Kept so existing callers need no change; after Reset, store version changes are already
+    // reflected by the incremental calls and need no work here.
+    public void Refresh(IReadOnlyList<ClipItem> items, int storeVersion)
     {
-        entries.Clear();
-        longCards.Clear();
-        postings = new Dictionary<string, List<int>>(StringComparer.Ordinal);
-        for (int idx = 0; idx < items.Count; idx++)
-        {
-            var item = items[idx];
-            string body = item.BodyText();
-            if (body.Length > NormLimit) body = body[..NormLimit];
-            var py = Pinyin.Transcribe(body);
-            string norm = (body + " " + item.MetaText() + " " + py.Full + " "
-                           + py.Initials + " " + py.Variants).ToLowerInvariant();
-            entries.Add(new Entry { Item = item, Norm = norm });
-            if (norm.Length > GramLimit) longCards.Add(idx);
+        if (!built) Reset(items);
+        version = storeVersion;
+    }
 
-            string head = norm.Length > GramLimit ? norm[..GramLimit] : norm;
-            foreach (var gram in Grams(head))
+    public void Add(ClipItem item) { if (built) Insert(item); }
+
+    public void Remove(ClipItem item)
+    {
+        if (!built || !byItem.Remove(item, out var entry)) return;
+        if (entry.Norm.Length > GramLimit) longCards.Remove(item);
+        string head = entry.Norm.Length > GramLimit ? entry.Norm[..GramLimit] : entry.Norm;
+        foreach (var gram in Grams(head))
+            if (postings.TryGetValue(gram, out var list))
             {
-                if (!postings.TryGetValue(gram, out var list)) postings[gram] = list = new List<int>();
-                list.Add(idx); // Grams() de-duplicates, so each index appears at most once per gram
+                list.Remove(item);
+                if (list.Count == 0) postings.Remove(gram);
             }
+    }
+
+    public void Update(ClipItem item)
+    {
+        if (!built) return;
+        Remove(item);
+        Insert(item);
+    }
+
+    void Insert(ClipItem item)
+    {
+        string body = item.BodyText();
+        if (body.Length > NormLimit) body = body[..NormLimit];
+        var py = Pinyin.Transcribe(body);
+        string norm = (body + " " + item.MetaText() + " " + py.Full + " "
+                       + py.Initials + " " + py.Variants).ToLowerInvariant();
+        byItem[item] = new Entry { Item = item, Norm = norm };
+        if (norm.Length > GramLimit) longCards.Add(item);
+
+        string head = norm.Length > GramLimit ? norm[..GramLimit] : norm;
+        foreach (var gram in Grams(head))
+        {
+            if (!postings.TryGetValue(gram, out var list)) postings[gram] = list = new List<ClipItem>();
+            list.Add(item); // Grams() de-duplicates, so each item appears at most once per gram
         }
     }
 
@@ -72,9 +97,9 @@ sealed class SearchIndex
     // by filters only" — the caller then keeps the usual frequency order.
     public List<(ClipItem item, double score)> Search(SearchQuery q, bool fuzzy)
     {
-        var allowed = new HashSet<int>();
+        var allowed = new HashSet<ClipItem>();
         DateTime from = q.WithinDays > 0 ? DateTime.Now.AddDays(-q.WithinDays) : DateTime.MinValue;
-        for (int i = 0; i < entries.Count; i++) if (Pass(entries[i].Item, q, from)) allowed.Add(i);
+        foreach (var e in byItem.Values) if (Pass(e.Item, q, from)) allowed.Add(e.Item);
 
         // Exact / pinyin matches first. Fuzzy matching is a fallback for the whole query only —
         // never for one word inside an AND, which would let a nonsense word silently drop out.
@@ -83,29 +108,29 @@ sealed class SearchIndex
         return result;
     }
 
-    List<(ClipItem item, double score)> Run(SearchQuery q, HashSet<int> allowed, bool fuzzy)
+    List<(ClipItem item, double score)> Run(SearchQuery q, HashSet<ClipItem> allowed, bool fuzzy)
     {
         var result = new List<(ClipItem, double)>();
         if (!q.HasTerms)
         {
-            foreach (int i in allowed) result.Add((entries[i].Item, 0));
+            foreach (var item in allowed) result.Add((item, 0));
             return result;
         }
 
-        Dictionary<int, double>? overall = null;
+        Dictionary<ClipItem, double>? overall = null;
         foreach (var term in q.Terms)
         {
             var hits = MatchTerm(term, allowed, fuzzy);
             if (hits.Count == 0) return result; // words are ANDed
             if (overall == null) { overall = hits; continue; }
-            var merged = new Dictionary<int, double>();
+            var merged = new Dictionary<ClipItem, double>();
             foreach (var kv in overall)
                 if (hits.TryGetValue(kv.Key, out double next)) merged[kv.Key] = Math.Min(kv.Value, next) + 1;
             overall = merged;
             if (overall.Count == 0) return result;
         }
         if (overall == null) return result;
-        foreach (var kv in overall) result.Add((entries[kv.Key].Item, kv.Value));
+        foreach (var kv in overall) result.Add((kv.Key, kv.Value));
         return result;
     }
 
@@ -121,38 +146,35 @@ sealed class SearchIndex
         return true;
     }
 
-    Dictionary<int, double> MatchTerm(string term, HashSet<int> allowed, bool fuzzy)
+    Dictionary<ClipItem, double> MatchTerm(string term, HashSet<ClipItem> allowed, bool fuzzy)
     {
-        var hits = new Dictionary<int, double>();
+        var hits = new Dictionary<ClipItem, double>();
         var candidates = Candidates(term);
         if (candidates == null) // short word: a full scan is cheaper than posting lookups
         {
-            foreach (int idx in allowed)
+            foreach (var item in allowed)
             {
-                double s = Score(entries[idx].Norm, term);
-                if (s > 0) hits[idx] = s;
+                double s = Score(byItem[item].Norm, term);
+                if (s > 0) hits[item] = s;
             }
         }
         else
         {
-            // 0.12.0 · visit only (candidates ∩ allowed) ∪ (longCards ∩ allowed) instead of every
-            // allowed index. When a query narrows k of N cards the cost drops from O(N) to O(k).
-            // The old loop walked all of `allowed` and skipped non-candidates — correct, but it
-            // paid O(N) even when the trigram postings had already narrowed to a handful.
-            var set = new HashSet<int>(candidates);
-            foreach (int idx in candidates)
+            // Only (candidates ∩ allowed) ∪ (longCards ∩ allowed) is scored. The old code walked
+            // every allowed card even when postings had narrowed to a handful.
+            foreach (var item in candidates)
             {
-                if (!allowed.Contains(idx)) continue;
-                double s = Score(entries[idx].Norm, term);
-                if (s > 0) hits[idx] = s;
+                if (!allowed.Contains(item)) continue;
+                double s = Score(byItem[item].Norm, term);
+                if (s > 0) hits[item] = s;
             }
             // Over-long cards are only partly covered by postings; a term past the covered head
             // can't appear in candidates, so check those explicitly.
-            foreach (int idx in longCards)
+            foreach (var item in longCards)
             {
-                if (set.Contains(idx) || !allowed.Contains(idx)) continue;
-                double s = Score(entries[idx].Norm, term);
-                if (s > 0) hits[idx] = s;
+                if (candidates.Contains(item) || !allowed.Contains(item)) continue;
+                double s = Score(byItem[item].Norm, term);
+                if (s > 0) hits[item] = s;
             }
         }
 
@@ -160,8 +182,8 @@ sealed class SearchIndex
         // anywhere, and only as an ordered subsequence (prefix + gaps), never an edit-distance
         // free-for-all that would bury good results under noise.
         if (hits.Count == 0 && fuzzy && term.Length >= 2)
-            foreach (int idx in allowed)
-                if (IsSubsequence(entries[idx].Norm, term)) hits[idx] = 25;
+            foreach (var item in allowed)
+                if (IsSubsequence(byItem[item].Norm, term)) hits[item] = 25;
         return hits;
     }
 
@@ -171,30 +193,24 @@ sealed class SearchIndex
         return at < 0 ? 0 : 100 + Math.Max(0, 30 - Math.Min(30, at / 20));
     }
 
-    List<int>? Candidates(string term)
+    HashSet<ClipItem>? Candidates(string term)
     {
         if (term.Length < 3) return null;
-        List<int>? acc = null;
+        HashSet<ClipItem>? acc = null;
         foreach (var gram in Grams(term))
         {
-            if (!postings.TryGetValue(gram, out var list)) return new List<int>();
-            acc = acc == null ? new List<int>(list) : Intersect(acc, list);
+            if (!postings.TryGetValue(gram, out var list)) return new HashSet<ClipItem>();
+            var set = new HashSet<ClipItem>(list);
+            acc = acc == null ? set : Intersect(acc, set);
             if (acc.Count == 0) return acc;
         }
         return acc;
     }
 
-    // Both lists are sorted ascending because Rebuild walks indices in order.
-    static List<int> Intersect(List<int> a, List<int> b)
+    static HashSet<ClipItem> Intersect(HashSet<ClipItem> a, HashSet<ClipItem> b)
     {
-        var result = new List<int>(Math.Min(a.Count, b.Count));
-        int i = 0, j = 0;
-        while (i < a.Count && j < b.Count)
-        {
-            if (a[i] == b[j]) { result.Add(a[i]); i++; j++; }
-            else if (a[i] < b[j]) i++;
-            else j++;
-        }
+        var result = new HashSet<ClipItem>(a);
+        result.IntersectWith(b);
         return result;
     }
 

@@ -62,6 +62,8 @@ static class Theme
 
     public static double CardScale => Math.Clamp(snapshot.CardSizePercent, 70, 150) / 100.0;
     public static double RopeSag => Math.Clamp(snapshot.RopeSag, 0, 48);
+    public static string LineStyle => LineStyles.Normalize(snapshot.LineStyle);
+    public static string PegStyle => PegStyles.Normalize(snapshot.PegStyle);
 
     // Also snapshotted here so the line window and every card read the same live values.
     // Apply() always raises Changed, so saving settings re-sorts the cards immediately.

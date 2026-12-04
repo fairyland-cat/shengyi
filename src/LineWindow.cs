@@ -74,6 +74,9 @@ sealed class LineWindow : Window
     readonly Dictionary<ClipItem, CardView> views = new();
     readonly Random rng = new();
     List<ClipItem> order = new();
+    // 0.14.0 · item → rank, rebuilt alongside xs in Relayout. UpdateDecor only visits
+    // realised cards, so it must not call IndexOf (O(N)) on every frame.
+    readonly Dictionary<ClipItem, int> rank = new();
     // 0.12.0 · Realize() runs every scroll frame; reuse its scratch collections so scrolling
     // no longer allocates a HashSet + LINQ closure + List per frame (Gen0 churn / GC hitches).
     readonly HashSet<ClipItem> wanted = new();
@@ -119,6 +122,7 @@ sealed class LineWindow : Window
             IsHitTestVisible = false,
             Effect = new DropShadowEffect { BlurRadius = 3, ShadowDepth = 1, Direction = 270, Opacity = 0.4 },
         };
+        ApplyRopeStyle();
         hint = new Border
         {
             CornerRadius = new CornerRadius(10),
@@ -475,9 +479,23 @@ sealed class LineWindow : Window
         if (!IsOut) slide.Y = -Height;
     }
 
+    // 0.14.0 · style changes the stroke only. The Bezier, Sag and every card coordinate stay
+    // untouched so switching from hemp to dashed can never shift a card or its hit area.
+    void ApplyRopeStyle()
+    {
+        rope.StrokeThickness = LineStyles.Thickness(Theme.LineStyle);
+        if (LineStyles.IsDashed(Theme.LineStyle))
+        {
+            if (rope.StrokeDashArray == null || rope.StrokeDashArray.Count == 0)
+                rope.StrokeDashArray = new DoubleCollection { 6, 4 };
+        }
+        else rope.StrokeDashArray = null;
+    }
+
     void UpdateChrome()
     {
         var p = Theme.P;
+        ApplyRopeStyle();
         UpdateRopeGradient(force: true);
         hint.Background = Theme.B(p.Hint);
         banner.Background = Theme.B(p.Hint);
@@ -676,6 +694,8 @@ sealed class LineWindow : Window
 
         // Pinned cards first, then a longer stretch of bare line, then the history.
         order = Visible();
+        rank.Clear();
+        for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
         filterPanel.SetCount(order.Count);
         xs = new double[order.Count];
         double x = SideMargin, tallest = 0;
@@ -778,12 +798,13 @@ sealed class LineWindow : Window
     // Selection ring, Ctrl+number badges, and the fades that say there's more to scroll to.
     void UpdateDecor()
     {
-        for (int i = 0; i < order.Count; i++)
+        foreach (var kv in views)
         {
-            if (!views.TryGetValue(order[i], out var v)) continue;
-            v.Number = KeyboardMode && i < 9 ? i + 1 : 0;
+            int i = rank.TryGetValue(kv.Key, out int r) ? r : -1;
+            var v = kv.Value;
+            v.Number = KeyboardMode && i >= 0 && i < 9 ? i + 1 : 0;
             v.Selected = KeyboardMode && i == selected;
-            v.Checked = actions.IsMulti(order[i]);
+            v.Checked = actions.IsMulti(kv.Key);
             v.Highlight = highlight;
         }
         double W = viewport.Width;

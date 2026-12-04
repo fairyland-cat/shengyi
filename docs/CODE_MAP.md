@@ -23,6 +23,7 @@
 | 性能与交互（0.12.0） | `Clips.cs`（`Ranked()` / `BumpRank()` / 写盘防抖）、`LineWindow.cs`（排序缓存 / 搜索防抖 / 复用集合 / 清空按钮 / 输入焦点守卫）、`SearchIndex.cs`（longCards + postings∩allowed）、`Thumbs.cs`（缩略图 LRU）、`Program.cs` + `AppController.cs`（复用 boot / 托盘去抖 / 热键单通道）、`Actions.cs` + `Strings.cs`（Copy 失败提示） | 改排序失效条件、搜索防抖时长、缩略图缓存策略、输入焦点规则；新增影响顺序的变更必须 `BumpRank()` |
 | 剪贴板位图（0.12.1） | `Actions.cs`（`Copy()` 中 `bitmap` / `bitmapStream` 的生命周期） | 改图片写入剪贴板的格式、位图或流的释放时机；GDI+ 位图与其 backing stream 必须活过 `SetDataObject()`，早释放会让钉钉 / Chromium 读到损坏的 CF_BITMAP/CF_DIB |
 | 剪贴板预算与采集（0.13.0） | `SizeLimits.cs`、`ClipboardContentPolicy.cs`、`ImageFormats.cs`（`FromExtension`）、`Native.cs`（`ClipboardDataSize`）、`Watchers.cs`（预检 / 判别 / 缓存图）、`Settings.cs`（5 个预算字段）、`Clips.cs`（增量用量 / `SweepPreview` / `.bak` 恢复）、`AtomicFile.cs`、`Dialogs.cs`（预算卡片）、`LineWindow.cs`（Banner / 空状态）、`Theme.cs` + `Strings.cs`（2 套深色主题 / 文案）、`AppController.cs`（设置注入 / 提示）、`_verify` | 改采集上限、内容判别、预算清理规则、备份策略、就地提示或主题清单 |
+| 外观样式与大规模历史（0.14.0） | `Styles.cs`（样式 id / 默认值）、`Settings.cs`（2 个样式字段 + `MaxItems` 上限）、`Theme.cs`（快照属性）、`LineWindow.cs`（绳笔触 / `rank` 表 / 装饰只遍历可见卡片）、`CardView.cs`（夹面绘制）、`Ui.cs`（预览）、`Dialogs.cs` + `Strings.cs`（下拉框与文案）、`Clips.cs`（Hash 字典 / 清理早退 / 增量索引挂接 / 日志回放）、`SearchIndex.cs`（按卡片实例的 postings）、`Journal.cs`（快照 + 增量日志）、`_verify` | 改样式 id / 几何槽位、索引键、日志帧格式、压缩阈值、上限范围 |
 | 发布 | `scripts/build-release.ps1`、`check-version.ps1`、`check-release.ps1` | 发布链路本身；日常改动无需动 |
 
 **实例（0.8.0，把统计窗口从天改成分钟）** 实际联动 12 处：新增 `FreqWindow.cs`；改 `Clips.cs`（截止与计数）、`Settings.cs`（字段 + 旧 `FreqWindowDays` ×1440 迁移）、`Theme.cs`（快照）、`Dialogs.cs`（可输入数字步进器）、`Ui.cs`（步进器实现）、`Strings.cs`（单位与提示）、`CardView.cs`（悬浮提示易读单位）；改 `_verify/Program.cs` + `verify.csproj`；改 `README.md`、`CHANGELOG.md`、`shengyi.csproj`、`installer/shengyi.iss`；最后重拍全部截图。只搜 `FreqWindowDays` 会漏掉 README 里的「近 N 天」、CHANGELOG、截图版本号和旧配置迁移。
@@ -67,6 +68,9 @@ powershell -File scripts\impact.ps1 -Keyword FreqWindowMinutes
 - **0.13.0 预算语义**：点「应用预算」只写设置草稿并预览会清理多少条，真正删除发生在保存后的 `store.Sweep()`。`SweepPreview(draft)` 只计算 victims、绝不调用 `Remove()`。固定卡片与便签不参与任何预算；总量超限按时间从旧到新删。用量统计是增量维护的（`Track()`），只有 Load / 外部改图 / `Settle()` 才 `RecomputeUsage()`，不要在每次 `Add()` 里重新编码全部文本。`Sweep()` 现在返回删除条数，调用方可忽略。
 - **0.13.0 恢复提示**：`.bad.<UTC>` 是隔离的损坏文件，`.bak` 是可恢复的第二副本，两者语义不同。`Settings.LoadRestored` 只在 `clips.json` 真的从 `.bak` 还原时置位，`AppController` 用它选择「已从备份恢复」提示；不要把它和 `LoadRecovered` 混用。备份失败退避 15 分钟，不能让磁盘故障卡住每次保存。
 - **0.13.0 就地提示与主题**：Banner 只在 `IsOut && Stage == null` 时显示（离屏截图不出现），4 秒自动收起，显示时临时长高窗口、收起即恢复，因此 `PanelHeight` / 截图布局不变。`Theme.Names` 与 `S.ThemeNames` 必须同序同长（当前 7 项：soft / silver / linen / porcelain / graphite / ink / blueprint）；新增主题要逐字段写满 `ThemePalette`，不许只 `Copy()` graphite 后改两三个颜色。按类型配色的 WCAG 保护仍由 `CardTints.SafeInk` 负责，不随主题走。
+- **0.14.0 样式与几何**：`LineStyles` / `PegStyles` 的 id 只能追加，不能改已有 id 的含义；样式只改笔触与夹面，`Sag` / `PegDrop` / `xs` / 卡片 `SizeOf` 不得随样式变化。固定卡与便签必须保持各自的视觉区分，`Theme.Names` 与 `S.ThemeNames` 仍须同序同长。
+- **0.14.0 大规模历史**：`byHash` / `unpinnedCount` / `oldestUnpinned` 必须与 `Items` 同步（新增、删除、去重、置顶、改 Hash 都要更新），否则清理早退会漏删；新增影响顺序的变更仍需 `BumpRank()`。搜索索引 postings 按 `ClipItem` 实例作键，禁止改回列表下标——置顶 / 去重移动卡片会让所有下标失效。所有直接改 `Items` 的新路径都要显式调用 `Index.Add/Remove/Update/Reset`。
+- **0.14.0 持久化**：`clips.json` 仍是可读快照，但不能再假定每次保存都整表重写；`clips.journal` 的帧格式是 `<UTF-8 字节数>\t<json>\n`，尾部无 `\n` 的半条必须忽略并截断。回放操作要幂等（按 `Id` 查找），压缩快照成功后才能清空日志；`.bak` / `.bad` 与 `Settings.LoadRestored` / `LoadRecovered` 的语义不得混用。
 
 ---
 

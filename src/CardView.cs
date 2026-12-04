@@ -152,20 +152,29 @@ sealed class CardView : Grid
         Round(inner, Math.Max(3, Radius - 1 - frame.Padding.Left));
         frame.Child = inner;
 
+        // 0.14.0 · peg style changes only the face drawn inside the same PegDrop slot. The
+        // pinned red / sticky round-pin distinction survives every style.
+        string pegStyle = Theme.PegStyle;
+        var pegSize = PegStyles.Size(pegStyle);
+        Brush pegFace = pegStyle == PegStyles.Dot
+            ? Theme.B(item.Pinned ? p.PegPinB : Theme.Mix(p.PegB, p.Accent, 0.25))
+            : item.Pinned
+                ? Horizontal(p.PegPinA, p.PegPinB, p.PegPinC)
+                : pegStyle == PegStyles.Metal
+                    ? Theme.Vertical(Theme.Mix(p.PegA, Colors.White, 0.5), Theme.Mix(p.PegC, Colors.Black, 0.15))
+                    : Horizontal(p.PegA, p.PegB, p.PegC);
         var peg = new Border
         {
-            Width = 10,
-            Height = 22,
-            CornerRadius = new CornerRadius(4),
+            Width = pegSize.Width,
+            Height = pegSize.Height,
+            CornerRadius = new CornerRadius(pegStyle == PegStyles.Dot ? pegSize.Width / 2 : 4),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
-            Background = item.Pinned
-                ? Horizontal(p.PegPinA, p.PegPinB, p.PegPinC)
-                : Horizontal(p.PegA, p.PegB, p.PegC),
+            Background = pegFace,
             BorderBrush = B(0, 0, 0, 0x40),
             BorderThickness = new Thickness(0.8),
             IsHitTestVisible = false,
-            Child = new Border // the spring
+            Child = pegStyle == PegStyles.Dot ? null : new Border // the spring
             {
                 Width = 4,
                 Height = 4,
