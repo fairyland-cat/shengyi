@@ -496,16 +496,29 @@ static class Fields
         };
     }
 
+    public static NumberBox NumberStepper(int value, int min, int max, Action<int> changed, string suffix) =>
+        new(value, min, max, changed, suffix);
+
     // Editable − value + field for wide numeric ranges (the smart-order window spans
-    // 1..129600 minutes). Any integer can be typed; it is clamped on Enter / focus loss.
-    // The buttons step by a magnitude suited to the current value, so 5-minute tweaks and
-    // day-wide jumps are both one click away. The suffix sits outside the editable text.
-    public static Border NumberStepper(int value, int min, int max, Action<int> changed, string suffix)
+// 1..129600 minutes). Any integer can be typed; it is clamped on Enter / focus loss.
+// The buttons step by a magnitude suited to the current value, so 5-minute tweaks and
+// day-wide jumps are both one click away. Set() is used by "restore defaults".
+    public sealed class NumberBox : Border
+{
+    readonly TextBox box;
+    readonly int min, max;
+    readonly Action<int> changed;
+    public int Value { get; private set; }
+
+    public NumberBox(int value, int min, int max, Action<int> changed, string suffix)
     {
-        value = Math.Clamp(value, min, max);
-        var box = new TextBox
+        this.min = min;
+        this.max = max;
+        this.changed = changed;
+        Value = Math.Clamp(value, min, max);
+        box = new TextBox
         {
-            Text = value.ToString(),
+            Text = Value.ToString(),
             Width = 72,
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
@@ -523,16 +536,10 @@ static class Fields
         {
             if (!int.TryParse(box.Text, out int v)) return;
             int next = Math.Clamp(v, min, max);
-            if (next == value) return;
-            value = next;
-            changed(value);
+            if (next == Value) return;
+            Value = next;
+            changed(Value);
         };
-        void Normalize()
-        {
-            int next = int.TryParse(box.Text, out int v) ? Math.Clamp(v, min, max) : value;
-            if (next != value) { value = next; changed(value); } // e.g. typed 200000 → clamped to max
-            box.Text = value.ToString();
-        }
         box.LostKeyboardFocus += (_, _) => Normalize();
         box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Normalize(); e.Handled = true; } };
         box.PreviewTextInput += (_, e) =>
@@ -554,12 +561,8 @@ static class Fields
             {
                 e.Handled = true;
                 Normalize(); // do not discard a value the user just typed
-                int step = value < 10 ? 1 : value < 60 ? 5 : value < 1440 ? 15 : value < 10080 ? 60 : 1440;
-                int next = Math.Clamp(value + sign * step, min, max);
-                box.Text = next.ToString();
-                if (next == value) return;
-                value = next;
-                changed(value);
+                int step = Value < 10 ? 1 : Value < 60 ? 5 : Value < 1440 ? 15 : Value < 10080 ? 60 : 1440;
+                Set(Value + sign * step);
             };
             return k;
         }
@@ -569,15 +572,27 @@ static class Fields
         row.Children.Add(box);
         row.Children.Add(unit);
         row.Children.Add(StepButton("+", 1));
-        return new Border
+        CornerRadius = new CornerRadius(11);
+        Background = Theme.B(Theme.Surface);
+        BorderBrush = Theme.B(Theme.Line);
+        BorderThickness = new Thickness(1);
+        Padding = new Thickness(3);
+        Child = row;
+    }
+
+    void Normalize()
+    {
+        int next = int.TryParse(box.Text, out int v) ? Math.Clamp(v, min, max) : Value;
+        if (next != Value) { Value = next; changed(Value); } // e.g. typed 200000 → clamped to max
+        box.Text = Value.ToString();
+    }
+
+        public void Set(int value)
         {
-            CornerRadius = new CornerRadius(11),
-            Background = Theme.B(Theme.Surface),
-            BorderBrush = Theme.B(Theme.Line),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(3),
-            Child = row,
-        };
+            Value = Math.Clamp(value, min, max);
+            box.Text = Value.ToString();
+            changed(Value);
+        }
     }
 
     // Shortcut shown as keycaps: [Ctrl] [Alt] [V].

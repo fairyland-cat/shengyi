@@ -50,6 +50,18 @@ static class ImageFormats
         _ => null,
     };
 
+    // 0.13.0 · a chat app's cached image often lives in a file with an image extension while
+    // there is no clipboard format name to match. Map the extension to the same internal id.
+    public static string? FromExtension(string? extension) => extension?.ToLowerInvariant() switch
+    {
+        ".png" => Png,
+        ".jpg" or ".jpeg" => Jpeg,
+        ".gif" => Gif,
+        ".webp" => Webp,
+        ".bmp" => Bmp,
+        _ => null,
+    };
+
     public static string Extension(string? id) => id switch
     {
         Jpeg => ".jpg",

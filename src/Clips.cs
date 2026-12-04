@@ -258,6 +258,7 @@ sealed class ClipStore : IDisposable
         Items.CollectionChanged += (_, _) => Version++; // add / remove / move invalidates the index
         Load();
         ImportOldLine();
+        RecomputeUsage();
         Sweep();
         sweepTimer.Start();
 
@@ -309,13 +310,15 @@ sealed class ClipStore : IDisposable
         }
         item.Time = DateTime.Now;
         Items.Insert(0, item);
+        Track(item, +1);
         Sweep();
         ScheduleSave();
     }
 
     public void Remove(ClipItem item)
     {
-        Items.Remove(item);
+        if (!Items.Remove(item)) return;
+        Track(item, -1);
         if (item.ImagePath is { } path)
         {
             try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -392,10 +395,12 @@ sealed class ClipStore : IDisposable
     public void UpdateText(ClipItem item, string text)
     {
         if (text == item.Text) return;
+        long before = TextSizeOf(item);
         item.Text = text;
         item.Html = item.Rtf = null;
         item.Kind = Classify.Text(text);
         item.Hash = Classify.HashText(text);
+        cachedTextBytes += TextSizeOf(item) - before;
         Retag(item);
         Version++;                 // edited text changes the indexed words and tags
         Updated?.Invoke(item);
@@ -407,18 +412,96 @@ sealed class ClipStore : IDisposable
         foreach (var item in Items.Where(i => !i.IsFront).ToList()) Remove(item);
     }
 
-    // Enforces the item limit and the retention period. Pinned cards and sticky notes are never
-    // dropped, and notes don't count towards MaxItems either.
-    public void Sweep()
+    // 0.13.0 · live usage, maintained incrementally so the settings panel and Sweep() never have
+    // to re-encode every text clip on each copy. Recomputed once on load and after an external
+    // image edit; every other mutation updates these numbers in place.
+    public sealed class UsageSnapshot
     {
-        var s = settings();
+        public int Items;
+        public int Images;
+        public long TextBytes;
+        public long ImageBytes;
+    }
+    long cachedTextBytes, cachedImageBytes;
+    int cachedImages;
+
+    public UsageSnapshot Usage => new()
+    {
+        Items = Items.Count,
+        Images = cachedImages,
+        TextBytes = cachedTextBytes,
+        ImageBytes = cachedImageBytes,
+    };
+
+    static long TextSizeOf(ClipItem item) =>
+        (item.Text == null ? 0 : Encoding.UTF8.GetByteCount(item.Text))
+      + (item.Html == null ? 0 : Encoding.UTF8.GetByteCount(item.Html))
+      + (item.Rtf == null ? 0 : Encoding.UTF8.GetByteCount(item.Rtf));
+
+    static long ImageSizeOf(ClipItem item)
+    {
+        if (item.Kind != ClipKind.Image || item.ImagePath is not { } path) return 0;
+        try { return new FileInfo(path).Length; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+    }
+
+    void RecomputeUsage()
+    {
+        cachedTextBytes = cachedImageBytes = 0;
+        cachedImages = 0;
+        foreach (var item in Items)
+        {
+            if (item.IsText) cachedTextBytes += TextSizeOf(item);
+            if (item.Kind == ClipKind.Image)
+            {
+                cachedImages++;
+                cachedImageBytes += ImageSizeOf(item);
+            }
+        }
+    }
+
+    void Track(ClipItem item, long sign)
+    {
+        if (item.IsText) cachedTextBytes += sign * TextSizeOf(item);
+        if (item.Kind == ClipKind.Image)
+        {
+            cachedImages += (int)sign;
+            cachedImageBytes += sign * ImageSizeOf(item);
+        }
+    }
+
+    // Enforces the item limit, the retention period and the two totals. Pinned cards and sticky
+    // notes are never dropped, and notes don't count towards MaxItems or the text budget.
+    // Over-limit single items are rejected at capture time; Sweep only trims whole-history totals.
+    public int Sweep() => Sweep(apply: true);
+
+    /// <summary>How many unpinned cards the given budgets would remove, without changing anything.</summary>
+    public int SweepPreview(Settings? draft = null) => Sweep(apply: false, draft);
+
+    int Sweep(bool apply, Settings? draft = null)
+    {
+        var s = draft ?? settings();
         var cutoff = s.RetentionDays > 0 ? DateTime.Now.AddDays(-s.RetentionDays) : DateTime.MinValue;
+        var victims = new HashSet<ClipItem>();
         int kept = 0;
         foreach (var item in Items.ToList())
         {
             if (item.IsFront) continue;
-            if (item.Time < cutoff || ++kept > s.MaxItems) Remove(item);
+            if (item.Time < cutoff || ++kept > s.MaxItems) victims.Add(item);
         }
+        // Oldest first: when a total is over budget the newest copies are the ones worth keeping.
+        long text = cachedTextBytes, image = cachedImageBytes;
+        long maxText = Math.Max(1, s.MaxTotalTextBytes);
+        long maxImage = Math.Max(1, s.MaxImageDiskBytes);
+        foreach (var item in Items.Where(i => !i.IsFront && !victims.Contains(i)).OrderBy(i => i.Time))
+        {
+            bool trim = false;
+            if (item.IsText && text > maxText) { text -= TextSizeOf(item); trim = true; }
+            if (item.Kind == ClipKind.Image && image > maxImage) { image -= ImageSizeOf(item); trim = true; }
+            if (trim) victims.Add(item);
+        }
+        if (apply) foreach (var item in victims) Remove(item);
+        return victims.Count;
     }
 
     void OnDisk(string? name) => dispatcher.BeginInvoke(() =>
@@ -438,13 +521,14 @@ sealed class ClipStore : IDisposable
     void Settle(ClipItem item)
     {
         if (!Items.Contains(item)) return;
-        if (!File.Exists(item.ImagePath)) { Items.Remove(item); ScheduleSave(); return; }
+        if (!File.Exists(item.ImagePath)) { Remove(item); return; }
         if (Thumbs.LoadFull(item.ImagePath!) is not { } bmp) return;
         var hash = ImageHash.Of(bmp);
         if (hash == item.Hash) return; // our own write
         item.Hash = hash;
         item.Width = bmp.PixelWidth;
         item.Height = bmp.PixelHeight;
+        RecomputeUsage(); // Paint / an editor changed the file behind our back
         Updated?.Invoke(item);
         ScheduleSave();
     }
@@ -487,20 +571,71 @@ sealed class ClipStore : IDisposable
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
-            // Whole file unreadable: keep a copy for manual recovery, then start clean.
-            Settings.LoadRecovered = AtomicFile.Quarantine(IndexPath, DateTime.UtcNow);
-            try { Diag.Warn("history", "file unreadable, quarantined", ("recovered", Settings.LoadRecovered), ("error", e.GetType().Name)); }
+            // 0.13.0 · before giving up, try the rolling .bak so a corrupt main file restores
+            // history instead of dropping it. The bad file is still quarantined for inspection.
+            var backup = AtomicFile.BackupOf(IndexPath);
+            bool restored = false;
+            if (File.Exists(backup))
+            {
+                try
+                {
+                    var recovered = new List<ClipItem>();
+                    JsonRobust.MergeList(File.ReadAllText(backup), recovered);
+                    foreach (var item in recovered)
+                    {
+                        if (item.Kind == ClipKind.Image && !File.Exists(item.ImagePath)) continue;
+                        Items.Add(item);
+                    }
+                    restored = recovered.Count > 0;
+                }
+                catch (Exception be) when (be is IOException or JsonException or UnauthorizedAccessException)
+                {
+                    Diag.Warn("history", "backup unreadable too", ("error", be.GetType().Name));
+                }
+            }
+            Settings.LoadRestored = restored;
+            Settings.LoadRecovered = AtomicFile.Quarantine(IndexPath, DateTime.UtcNow) || restored;
+            try { Diag.Warn("history", "file unreadable", ("restored", restored), ("recovered", Settings.LoadRecovered), ("error", e.GetType().Name)); }
             catch { /* logging must never break startup */ }
+            if (restored) ScheduleSave();
         }
     }
 
+    // 0.13.0 · rolling backup state. A successful write every 500 saves (or 24h) keeps a
+    // recoverable .bak; a failed copy backs off 15 minutes so a full disk can't stall every save.
+    const int BackupEverySaves = 500;
+    int savesSinceBackup;
+    DateTime lastBackupSuccessUtc = DateTime.MinValue;
+    DateTime lastBackupFailureUtc = DateTime.MinValue;
+
     void Save()
     {
+        var json = JsonSerializer.Serialize(Items.ToList());
         try
         {
-            AtomicFile.WriteText(IndexPath, JsonSerializer.Serialize(Items.ToList()));
+            AtomicFile.WriteText(IndexPath, json);
+            savesSinceBackup++;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Diag.Warn("history", "save failed", ("error", e.GetType().Name));
+            return;
+        }
+        if (AtomicFile.BackupDue(DateTime.UtcNow, lastBackupSuccessUtc, lastBackupFailureUtc,
+                                 BackupEverySaves, savesSinceBackup))
+        {
+            if (AtomicFile.CopyBackup(IndexPath))
+            {
+                lastBackupSuccessUtc = DateTime.UtcNow;
+                lastBackupFailureUtc = DateTime.MinValue;
+                savesSinceBackup = 0;
+            }
+            else
+            {
+                lastBackupFailureUtc = DateTime.UtcNow;
+                Diag.Warn("history", "backup failed, backing off 15 min");
+            }
+        }
     }
 
     // The screenshot version kept its photos in Line\; bring them over once.

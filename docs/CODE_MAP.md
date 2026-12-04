@@ -22,6 +22,7 @@
 | 粘贴与可见性（0.10.1） | `src/PasteGuard.cs`、`src/VisibleRange.cs`、`Native.cs`（SendInput 返回值）、`Actions.cs`（PasteInto / 序列令牌 / WebP 回退）、`Watchers.cs`（重试 / 热键恢复）、`LineWindow.cs`（二分切片 / brush 池）、`CardView.cs`（WidestCard）、`SmartTags.cs`（正则预编译） | 改注入回退、令牌规则、可见切片边界、卡片宽度上限 |
 | 性能与交互（0.12.0） | `Clips.cs`（`Ranked()` / `BumpRank()` / 写盘防抖）、`LineWindow.cs`（排序缓存 / 搜索防抖 / 复用集合 / 清空按钮 / 输入焦点守卫）、`SearchIndex.cs`（longCards + postings∩allowed）、`Thumbs.cs`（缩略图 LRU）、`Program.cs` + `AppController.cs`（复用 boot / 托盘去抖 / 热键单通道）、`Actions.cs` + `Strings.cs`（Copy 失败提示） | 改排序失效条件、搜索防抖时长、缩略图缓存策略、输入焦点规则；新增影响顺序的变更必须 `BumpRank()` |
 | 剪贴板位图（0.12.1） | `Actions.cs`（`Copy()` 中 `bitmap` / `bitmapStream` 的生命周期） | 改图片写入剪贴板的格式、位图或流的释放时机；GDI+ 位图与其 backing stream 必须活过 `SetDataObject()`，早释放会让钉钉 / Chromium 读到损坏的 CF_BITMAP/CF_DIB |
+| 剪贴板预算与采集（0.13.0） | `SizeLimits.cs`、`ClipboardContentPolicy.cs`、`ImageFormats.cs`（`FromExtension`）、`Native.cs`（`ClipboardDataSize`）、`Watchers.cs`（预检 / 判别 / 缓存图）、`Settings.cs`（5 个预算字段）、`Clips.cs`（增量用量 / `SweepPreview` / `.bak` 恢复）、`AtomicFile.cs`、`Dialogs.cs`（预算卡片）、`LineWindow.cs`（Banner / 空状态）、`Theme.cs` + `Strings.cs`（2 套深色主题 / 文案）、`AppController.cs`（设置注入 / 提示）、`_verify` | 改采集上限、内容判别、预算清理规则、备份策略、就地提示或主题清单 |
 | 发布 | `scripts/build-release.ps1`、`check-version.ps1`、`check-release.ps1` | 发布链路本身；日常改动无需动 |
 
 **实例（0.8.0，把统计窗口从天改成分钟）** 实际联动 12 处：新增 `FreqWindow.cs`；改 `Clips.cs`（截止与计数）、`Settings.cs`（字段 + 旧 `FreqWindowDays` ×1440 迁移）、`Theme.cs`（快照）、`Dialogs.cs`（可输入数字步进器）、`Ui.cs`（步进器实现）、`Strings.cs`（单位与提示）、`CardView.cs`（悬浮提示易读单位）；改 `_verify/Program.cs` + `verify.csproj`；改 `README.md`、`CHANGELOG.md`、`shengyi.csproj`、`installer/shengyi.iss`；最后重拍全部截图。只搜 `FreqWindowDays` 会漏掉 README 里的「近 N 天」、CHANGELOG、截图版本号和旧配置迁移。
@@ -61,6 +62,11 @@ powershell -File scripts\impact.ps1 -Keyword FreqWindowMinutes
 - **0.12.0 缩略图与分配**：`Thumbs.LoadFull(path, height>0)` 的 200px 解码走有界 LRU（96，键含文件时间戳自失效）；全尺寸解码（`height==0`，QuickLook / 复制 / 哈希）**不得缓存**，避免大位图常驻。`Realize()` 只能用复用字段 `wanted` / `toUnrealize`，`UpdateRopeGradient()` 只能用 `gradientCards`，禁止每帧新建集合或 LINQ。搜索框 `TextChanged` 走 90 ms `searchTimer` 防抖，`SetQuery`（截图）与 `OnKey` 命令键必须 `FlushSearch()` 才能看到即时结果。
 - **0.12.0 输入焦点**：搜索框有文字且获得焦点时，Left/Right/Home/End/Space/Delete 属于光标编辑，`OnKey` 必须让位给 TextBox，不得切卡片。所有 `Copy()` 失败分支必须 `Notify(S.CopyFailed)`，不得静默。
 - **0.12.1 剪贴板位图生命周期**：`DataObject.SetImage()` 只保存 `Image` 引用，`System.Drawing.Bitmap` 及其 backing `MemoryStream` 必须存活到 `Clipboard.SetDataObject()` 完成之后再释放（放在最后的 `finally` 与 `!placed` 提前返回里），不得用 `using` 把它们限制在 `case` 块内。否则钉钉 / Chromium 读到的 CF_BITMAP/CF_DIB 是失效句柄产生的损坏位图，提示「图片文件损坏」；0.9.2 补的标准 MIME 格式本身是无损的，不要去动它。
+- **0.13.0 读取前预检**：`Native.ClipboardDataSize()` 返回 0 表示「格式不存在或剪贴板正被占用」，此时**降级到旧的读取后检查路径**，不能直接丢内容；超限才拒绝并写 `Diag.Warn`。像素上限必须用 `SizeLimits.WithinPixelLimit()` 的除法比较，不得改回 `width * height`。单条上限来自 `Settings`，不再硬编码。
+- **0.13.0 内容判别**：只能由 `ClipboardContentPolicy.Choose()` 决定卡片类型，不要在 `Watchers.Capture()` 里恢复「文件优先」的旧顺序——聊天软件复制图片会同时放缓存路径和位图。缓存图来自 Temp / LocalAppData / RoamingAppData；扩展名用 `ImageFormats.FromExtension()`，**不能**用 `TryMatch()`（后者只匹配剪贴板格式名）。未知扩展名必须重编码为 PNG，避免文件扩展名和 `ImageFormat` 不一致。
+- **0.13.0 预算语义**：点「应用预算」只写设置草稿并预览会清理多少条，真正删除发生在保存后的 `store.Sweep()`。`SweepPreview(draft)` 只计算 victims、绝不调用 `Remove()`。固定卡片与便签不参与任何预算；总量超限按时间从旧到新删。用量统计是增量维护的（`Track()`），只有 Load / 外部改图 / `Settle()` 才 `RecomputeUsage()`，不要在每次 `Add()` 里重新编码全部文本。`Sweep()` 现在返回删除条数，调用方可忽略。
+- **0.13.0 恢复提示**：`.bad.<UTC>` 是隔离的损坏文件，`.bak` 是可恢复的第二副本，两者语义不同。`Settings.LoadRestored` 只在 `clips.json` 真的从 `.bak` 还原时置位，`AppController` 用它选择「已从备份恢复」提示；不要把它和 `LoadRecovered` 混用。备份失败退避 15 分钟，不能让磁盘故障卡住每次保存。
+- **0.13.0 就地提示与主题**：Banner 只在 `IsOut && Stage == null` 时显示（离屏截图不出现），4 秒自动收起，显示时临时长高窗口、收起即恢复，因此 `PanelHeight` / 截图布局不变。`Theme.Names` 与 `S.ThemeNames` 必须同序同长（当前 7 项：soft / silver / linen / porcelain / graphite / ink / blueprint）；新增主题要逐字段写满 `ThemePalette`，不许只 `Copy()` graphite 后改两三个颜色。按类型配色的 WCAG 保护仍由 `CardTints.SafeInk` 负责，不随主题走。
 
 ---
 

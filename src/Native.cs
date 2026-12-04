@@ -27,6 +27,12 @@ static class Native
     [DllImport("user32.dll")] public static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterClipboardFormat(string name);
     [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
+    // 0.13.0 · 读取前查剪贴板内存块大小。先 OpenClipboard，GetClipboardData 拿到的 HGLOBAL
+    // 再交给 GlobalSize；全程不 Marshal.Copy，所以一个 200 MB 的块不会先被拷进托管内存。
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr hwnd);
+    [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseClipboard();
+    [DllImport("user32.dll")] public static extern IntPtr GetClipboardData(uint format);
+    [DllImport("kernel32.dll")] public static extern UIntPtr GlobalSize(IntPtr handle);
     [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
@@ -145,6 +151,20 @@ static class Native
         if (SHGetKnownFolderPath(id, 0, IntPtr.Zero, out var p) != 0) return null;
         try { return Marshal.PtrToStringUni(p); }
         finally { Marshal.FreeCoTaskMem(p); }
+    }
+
+    // 0.13.0 · size of one clipboard format in bytes, or 0 when absent/unavailable.
+    // Returns 0 on a locked clipboard too: callers must treat 0 as "unknown", not "empty",
+    // so a busy clipboard degrades to the old read-then-check path instead of losing a copy.
+    public static long ClipboardDataSize(uint format)
+    {
+        if (!OpenClipboard(IntPtr.Zero)) return 0;
+        try
+        {
+            var h = GetClipboardData(format);
+            return h == IntPtr.Zero ? 0 : (long)GlobalSize(h).ToUInt64();
+        }
+        finally { CloseClipboard(); }
     }
 
     // Scale factor of the monitor containing the given physical point (1.0 = 96 dpi).

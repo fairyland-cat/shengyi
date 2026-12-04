@@ -58,7 +58,13 @@ sealed class AppController : IDisposable
         actions.SequenceChanged += SyncHook;
 
         BuildTray();
-        actions.Notify = msg => tray.ShowBalloonTip(3000, S.AppName, msg, Forms.ToolTipIcon.Info);
+        // 0.13.0 · mirror action messages into the open line as well: a tray balloon is often
+        // swallowed by the notification centre, which made a delete or a failed copy look dead.
+        actions.Notify = msg =>
+        {
+            tray.ShowBalloonTip(3000, S.AppName, msg, Forms.ToolTipIcon.Info);
+            foreach (var w in windows) w.ShowBanner(msg);
+        };
         ApplyAuxHotkeys();
         bool mainOk = messages.SetHotkey(settings.HotkeyModifiers, settings.HotkeyKey);
         ReportHotkeyFailures(mainOk, false);
@@ -71,8 +77,10 @@ sealed class AppController : IDisposable
         // 0.11.0 · tell the user once when a corrupt settings/history file was quarantined.
         if (Settings.LoadRecovered)
         {
+            bool restored = Settings.LoadRestored;
             Settings.LoadRecovered = false;
-            tray.ShowBalloonTip(8000, S.AppName, S.DataRecovered, Forms.ToolTipIcon.Warning);
+            Settings.LoadRestored = false;
+            tray.ShowBalloonTip(8000, S.AppName, restored ? S.DataRestored : S.DataRecovered, Forms.ToolTipIcon.Warning);
         }
         reveal.Start();
         LogStartup();
@@ -272,7 +280,9 @@ sealed class AppController : IDisposable
         reveal.RetractAll();
         var w = new SettingsWindow(settings, Autostart.Enabled, messages.ClearHotkey,
             () => messages.SetHotkey(settings.HotkeyModifiers, settings.HotkeyKey),
-            messages.ProbeChord);
+            messages.ProbeChord,
+            () => store.Usage,
+            store.SweepPreview);
         bool ok = w.ShowDialog() == true;
         settingsOpen = false;
         if (!ok) return;
@@ -297,7 +307,8 @@ sealed class AppController : IDisposable
         SyncHook();            // Win+V / Esc hook follows the saved settings and any live sequence
         try { Autostart.Enabled = w.StartWithWindows; }
         catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException) { }
-        store.Sweep();
+        int trimmed = store.Sweep();
+        if (trimmed > 0) actions.Notify?.Invoke(string.Format(S.BudgetTrimmed, trimmed));
         UpdateShortcutLabel();
     }
 
@@ -307,7 +318,11 @@ sealed class AppController : IDisposable
         foreach (var item in store.Items) if (!item.IsFront) count++;
         if (count == 0) return;
         var answer = MessageBox.Show(string.Format(S.ClearConfirm, count), S.AppName, MessageBoxButton.OKCancel, MessageBoxImage.Question);
-        if (answer == MessageBoxResult.OK) store.ClearUnpinned();
+        if (answer == MessageBoxResult.OK)
+        {
+            store.ClearUnpinned();
+            actions.Notify?.Invoke(string.Format(S.RemovedMany, count));
+        }
     }
 
     void ResetUsage()

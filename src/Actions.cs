@@ -566,6 +566,7 @@ sealed class Actions
             return;
         multi.Remove(item);
         store.Remove(item);
+        Notify?.Invoke(S.RemovedOne);
     }
 
     public void TogglePin(ClipItem item) => store.SetPinned(item, !item.Pinned);

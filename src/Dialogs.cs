@@ -317,12 +317,17 @@ sealed class SettingsWindow : ChromeWindow
 
     readonly Action suspendHotkey, resumeHotkey;
     readonly Func<uint, uint, bool>? probeChord;
+    readonly Func<ClipStore.UsageSnapshot>? getUsage;
+    readonly Func<Settings, int>? previewSweep;
     readonly Border hotkeyBox;
     bool recording;
 
-    // probeChord is null in the offline screenshot renderer, which has no MessageWindow.
+    // probeChord / getUsage / previewSweep are null in the offline screenshot renderer, which has
+    // no MessageWindow and no history store.
     public SettingsWindow(Settings current, bool startWithWindows, Action suspendHotkey, Action resumeHotkey,
-        Func<uint, uint, bool>? probeChord = null)
+        Func<uint, uint, bool>? probeChord = null,
+        Func<ClipStore.UsageSnapshot>? getUsage = null,
+        Func<Settings, int>? previewSweep = null)
         : base(S.SettingsTitle, 800, 1000)
     {
         Result = current.Clone();
@@ -330,6 +335,8 @@ sealed class SettingsWindow : ChromeWindow
         this.suspendHotkey = suspendHotkey;
         this.resumeHotkey = resumeHotkey;
         this.probeChord = probeChord;
+        this.getUsage = getUsage;
+        this.previewSweep = previewSweep;
 
         // Shortcut recorder: click it, press the new combination. Esc cancels.
         hotkeyBox = new Border
@@ -457,9 +464,28 @@ sealed class SettingsWindow : ChromeWindow
         var fineOn = new Toggle(Result.FineGrainedFileTints);
         fineOn.Changed += () => { Result.FineGrainedFileTints = fineOn.IsOn; Refresh(); };
 
+        // 0.13.0 · seven theme names no longer fit a 7-column Segmented in the narrow left
+        // column (TextBlock would clip "暗夜墨色" / "赛博朋克"), so use the same dropdown that
+        // the colour-scheme picker already uses.
         int themeIndex = Math.Max(0, Array.IndexOf(Theme.Names, Result.ThemeName));
-        var themePicker = new Segmented(themeIndex, S.ThemeNames);
-        themePicker.Changed += () => { Result.ThemeName = Theme.Names[themePicker.Selected]; Refresh(); };
+        var themeBox = new ComboBox
+        {
+            Width = 210,
+            FontSize = 12.5,
+            ItemsSource = S.ThemeNames,
+            Foreground = Theme.B(Theme.Ink),
+            Background = Theme.B(Theme.P.Surface),
+            BorderBrush = Theme.B(Theme.Line),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(7, 5, 7, 5),
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        themeBox.SelectedIndex = themeIndex;
+        themeBox.SelectionChanged += (_, _) =>
+        {
+            Result.ThemeName = Theme.Names[Math.Clamp(themeBox.SelectedIndex, 0, Theme.Names.Length - 1)];
+            Refresh();
+        };
 
         int accentIndex = Math.Max(0, Array.IndexOf(Theme.AccentNames, Result.Accent));
         var accentSwatches = new Swatches(
@@ -515,6 +541,56 @@ sealed class SettingsWindow : ChromeWindow
             MessageBox.Show(S.DiagCleared, S.AppName, MessageBoxButton.OK, MessageBoxImage.Information);
         };
 
+        // ---- 0.13.0 · history usage & budgets --------------------------------
+        // These five fields are a local draft. Nothing reaches Result until "Apply budgets" is
+        // clicked; the actual deletion happens after Save when AppController calls Sweep().
+        var budgets = Result.Clone();
+        var budgetHint = Theme.Text("", 11, Theme.Muted);
+        void Pending()
+        {
+            budgetHint.Text = S.BudgetPending;
+            budgetHint.Foreground = Theme.B(Theme.Muted);
+        }
+        var bTextItem = Fields.NumberStepper(SizeLimits.Mb(budgets.MaxTextItemBytes, 1, 64), 1, 64,
+            v => { budgets.MaxTextItemBytes = (int)SizeLimits.FromMb(v); Pending(); }, S.MbUnit);
+        var bTotalText = Fields.NumberStepper(SizeLimits.Mb(budgets.MaxTotalTextBytes, 1, 4096), 1, 4096,
+            v => { budgets.MaxTotalTextBytes = SizeLimits.FromMb(v); Pending(); }, S.MbUnit);
+        var bImageItem = Fields.NumberStepper(SizeLimits.Mb(budgets.MaxImageItemBytes, 1, 512), 1, 512,
+            v => { budgets.MaxImageItemBytes = (int)SizeLimits.FromMb(v); Pending(); }, S.MbUnit);
+        var bImagePixels = Fields.NumberStepper(SizeLimits.Mp(budgets.MaxImagePixels, 1, 500), 1, 500,
+            v => { budgets.MaxImagePixels = SizeLimits.FromMp(v); Pending(); }, S.MpUnit);
+        var bImageDisk = Fields.NumberStepper(SizeLimits.Mb(budgets.MaxImageDiskBytes, 1, 10000), 1, 10000,
+            v => { budgets.MaxImageDiskBytes = SizeLimits.FromMb(v); Pending(); }, S.MbUnit);
+        var usage = getUsage?.Invoke() ?? new ClipStore.UsageSnapshot();
+        var usageLine = Theme.Text(string.Format(S.UsageSummary, usage.Items,
+            usage.TextBytes / (double)SizeLimits.BytesPerMb, usage.Images,
+            usage.ImageBytes / (double)SizeLimits.BytesPerMb), 12, Theme.Muted);
+        var budgetDefaults = new Pill(S.BudgetDefaults, false) { MinWidth = 96 };
+        budgetDefaults.Click += () =>
+        {
+            bTextItem.Set(SizeLimits.Mb(SizeLimits.DefaultMaxTextBytes, 1, 64));
+            bTotalText.Set(SizeLimits.Mb(SizeLimits.DefaultMaxTotalTextBytes, 1, 4096));
+            bImageItem.Set(SizeLimits.Mb(SizeLimits.DefaultMaxImageBytes, 1, 512));
+            bImagePixels.Set(SizeLimits.Mp(SizeLimits.DefaultMaxImagePixels, 1, 500));
+            bImageDisk.Set(SizeLimits.Mb(SizeLimits.DefaultMaxImageDiskBytes, 1, 10000));
+        };
+        var budgetApply = new Pill(S.BudgetApply, true) { MinWidth = 104 };
+        budgetApply.Click += () =>
+        {
+            Result.MaxTextItemBytes = budgets.MaxTextItemBytes;
+            Result.MaxTotalTextBytes = budgets.MaxTotalTextBytes;
+            Result.MaxImageItemBytes = budgets.MaxImageItemBytes;
+            Result.MaxImagePixels = budgets.MaxImagePixels;
+            Result.MaxImageDiskBytes = budgets.MaxImageDiskBytes;
+            int would = previewSweep?.Invoke(Result) ?? 0;
+            budgetHint.Text = string.Format(S.BudgetApplied, would);
+            budgetHint.Foreground = Theme.B(Theme.Body);
+        };
+        var budgetButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        budgetButtons.Children.Add(budgetDefaults);
+        budgetButtons.Children.Add(new Border { Width = 8 });
+        budgetButtons.Children.Add(budgetApply);
+
         var left = new StackPanel();
         left.Children.Add(Card(S.SectionShortcut,
             Row(S.OpenClipboard, S.OpenClipboardNote, hotkeyBox),
@@ -535,7 +611,7 @@ sealed class SettingsWindow : ChromeWindow
         var cardColorRow = Stacked(S.CardColorTitle, S.CardColorNote, cardSwatches);
         cardColorHint = cardColorRow.Children.Count > 1 ? cardColorRow.Children[1] as TextBlock : null;
         left.Children.Add(Spaced(Card(S.SectionAppearance,
-            Stacked(S.ThemeTitle, S.ThemeNote, themePicker),
+            Stacked(S.ThemeTitle, S.ThemeNote, themeBox),
             Stacked(S.AccentTitle, S.AccentNote, accentSwatches),
             cardColorRow,
             Row(S.CardColorCustom, null, hexField))));
@@ -561,6 +637,15 @@ sealed class SettingsWindow : ChromeWindow
         right.Children.Add(Spaced(Card(S.SectionHistory,
             Row(S.MaxItems, S.MaxItemsNote, max),
             Stacked(S.Retention, null, retention))));
+        right.Children.Add(Spaced(Card(S.SectionBudget,
+            Stacked(S.UsageTitle, S.UsageNote, usageLine),
+            Row(S.BudgetTextItemTitle, S.BudgetTextItemNote, bTextItem),
+            Row(S.BudgetTotalTextTitle, S.BudgetTotalTextNote, bTotalText),
+            Row(S.BudgetImageItemTitle, S.BudgetImageItemNote, bImageItem),
+            Row(S.BudgetImagePixelsTitle, S.BudgetImagePixelsNote, bImagePixels),
+            Row(S.BudgetImageDiskTitle, S.BudgetImageDiskNote, bImageDisk),
+            Stacked(S.BudgetApplyTitle, S.BudgetApplyNote, budgetButtons),
+            budgetHint)));
         right.Children.Add(Spaced(Card(S.SectionPrivacy,
             Stacked(S.Excluded, S.ExcludedNote, Fields.Wrap(excluded)))));
         right.Children.Add(Spaced(Card(S.SectionGeometry,

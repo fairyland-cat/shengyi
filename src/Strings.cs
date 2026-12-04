@@ -31,8 +31,16 @@ static class S
     // Line
     public static string Hint => T("Things you copy will hang here", "复制的内容会挂在这里");
     public static string NoMatches => T("Nothing matches", "没有匹配的内容");
+    public static string EmptySearch => T("No matches — try another word or clear the filters", "没有匹配的内容，换个词或清除筛选试试");
+    public static string EmptyHistory => T("Nothing copied yet — copy something and it will hang here", "还没有记录，复制点什么就会挂在这里");
     public static string Copied => T("Copied", "已复制");
     public static string SearchClearTip => T("Clear search", "清空搜索");
+    // 0.13.0 · in-line banner at the foot of the line, so an action's result is visible even
+    // when the tray balloon is swallowed by the notification centre.
+    public static string BannerClose => T("Dismiss message", "关闭提示");
+    public static string RemovedMany => T("Deleted {0} clips", "已删除 {0} 条记录");
+    public static string RemovedOne => T("Deleted the clip", "已删除该记录");
+    public static string BudgetTrimmed => T("Storage budgets removed {0} old clips", "存储预算清理了 {0} 条旧记录");
     // 0.12.0 · a failed copy used to be silent (log only), so a locked clipboard or a deleted
     // image looked like a dead click. Keep it short — this is a tray balloon.
     public static string CopyFailed => T("Could not copy: the clipboard is busy or the item is no longer available. Try again.", "复制失败：剪贴板被占用或内容已失效，请重试。");
@@ -123,6 +131,33 @@ static class S
     public static string Retention => T("Delete after", "自动删除");
     public static string Never => T("Never", "永不");
     public static string Days => T("{0} d", "{0} 天");
+
+    // 0.13.0 · usage & multi-dimensional budgets. Decimal units: 1 MB = 1,000,000 bytes.
+    public static string SectionBudget => T("Storage budget", "存储预算");
+    public static string UsageTitle => T("Currently stored", "当前占用");
+    public static string UsageNote => T("Read from this computer only. Pinning a card or a sticky note keeps it out of every budget.",
+                                        "只统计本机数据；固定的卡片和便签不计入任何预算。");
+    // {0} items · {1:N1} MB of text · {2} images · {3:N1} MB on disk
+    public static string UsageSummary => T("{0} clips · text {1:N1} MB · {2} images · {3:N1} MB on disk",
+                                           "{0} 条 · 文字 {1:N1} MB · {2} 张图片 · 磁盘 {3:N1} MB");
+    public static string MbUnit => T(" MB", " MB");
+    public static string MpUnit => T(" MP", " 百万像素");
+    public static string BudgetTextItemTitle => T("One text clip", "单条文字上限");
+    public static string BudgetTextItemNote => T("Larger copies are skipped when they happen", "超限时在复制当场跳过");
+    public static string BudgetTotalTextTitle => T("All text combined", "文字总量上限");
+    public static string BudgetTotalTextNote => T("Oldest clips go first when cleaning up", "清理时优先删除最早的");
+    public static string BudgetImageItemTitle => T("One image", "单张图片上限");
+    public static string BudgetImageItemNote => T("Raw clipboard bytes are checked before decoding", "解码前先检查剪贴板原始字节");
+    public static string BudgetImagePixelsTitle => T("Image resolution", "图片像素上限");
+    public static string BudgetImagePixelsNote => T("Rejects oversized bitmaps before they reach memory", "超大位图在进内存前就会被拒绝");
+    public static string BudgetImageDiskTitle => T("Image files on disk", "图片磁盘上限");
+    public static string BudgetImageDiskNote => T("Original bytes are kept so pasting stays lossless", "保留原始字节，粘贴时不失真");
+    public static string BudgetApplyTitle => T("Apply budgets", "应用预算");
+    public static string BudgetApplyNote => T("Nothing changes until you apply and save", "点应用并保存后才会生效");
+    public static string BudgetDefaults => T("Restore defaults", "恢复默认");
+    public static string BudgetApply => T("Apply", "应用");
+    public static string BudgetPending => T("Applied to this window — save to make it take effect.", "已应用到本次设置，保存后生效。");
+    public static string BudgetApplied => T("Applied. Saving will remove {0} clips that are over budget.", "已应用。保存后将清理 {0} 条超限记录。");
     public static string SectionPrivacy => T("Privacy", "隐私");
     public static string Excluded => T("Ignore these apps", "忽略这些程序");
     public static string ExcludedNote => T("Copies from them are never recorded. One program name per line.", "从这些程序复制的内容不会被记录，每行一个程序名。");
@@ -136,6 +171,7 @@ static class S
     public static string[] ThemeNames => new[]
     {
         T("Warm", "暖纸"), T("Silver", "冷银"), T("Linen", "亚麻"), T("Porcelain", "瓷白"), T("Graphite", "石墨"),
+        T("Midnight ink", "暗夜墨色"), T("Cyberpunk", "赛博朋克"),
     };
     public static string AccentTitle => T("Accent", "强调色");
     public static string AccentNote => T("Selection ring, link icons and switches", "选中环、链接图标与开关");
@@ -283,6 +319,8 @@ static class S
     // 0.11.0 · data recovery + paste compatibility
     public static string DataRecovered => T("A damaged settings/history file was found and kept as .bad — the rest of your data was loaded. You can delete the backup once everything looks right.",
                                              "发现有损坏的设置/历史文件，已另存为 .bad 备份，其余数据已正常载入。确认无误后可删除该备份。");
+    public static string DataRestored => T("Your history file was unreadable, so 绳忆 restored the latest automatic backup. The damaged file was kept as .bad for inspection.",
+                                           "历史文件无法读取，绳忆已用最近的自动备份恢复。损坏的文件已另存为 .bad 以便检查。");
     public static string PasteCopyOnly => T("Could not send Ctrl+V (the target may need administrator rights). The clip is on the clipboard — paste it manually.",
                                             "无法模拟 Ctrl+V（目标程序可能需要管理员权限）。内容已放到剪贴板，请手动粘贴。");
     public static string HotkeyRestoredFailed => T("A shortcut was taken by another app while editing. Please check Settings → Paste modes.",

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Interop;
@@ -254,7 +255,20 @@ sealed class ClipboardWatcher
     static readonly uint ExcludeFormat = Native.RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
     static readonly uint ViewerIgnoreFormat = Native.RegisterClipboardFormat("Clipboard Viewer Ignore");
     static readonly uint HistoryFormat = Native.RegisterClipboardFormat("CanIncludeInClipboardHistory");
-    const int MaxText = 1_000_000, MaxRich = 4_000_000, MaxImageBytes = 32_000_000;
+    const int MaxRich = 4_000_000;
+    // 0.13.0 · capture limits come from Settings so the budget panel actually governs capture.
+    int MaxText => Math.Max(1, settings().MaxTextItemBytes);
+    int MaxImageBytes => Math.Max(1, settings().MaxImageItemBytes);
+    long MaxImagePixels => Math.Max(1, settings().MaxImagePixels);
+    // Standard clipboard format ids (Win32 CF_* constants) used by the pre-read size probe.
+    const uint CfUnicodeText = 13, CfDib = 8, CfDibV5 = 17;
+    // 0.13.0 · application cache roots for the "single cached image = image card" rule.
+    static readonly string[] CacheFolders =
+    {
+        Path.GetTempPath(),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+    };
 
     readonly Func<Settings> settings;
     readonly Action<ClipItem, BitmapSource?> onClip;
@@ -320,35 +334,120 @@ sealed class ClipboardWatcher
             && Clipboard.GetData("CanIncludeInClipboardHistory") is MemoryStream h
             && h.Length >= 4 && new BinaryReader(h).ReadInt32() == 0) return;
 
+        // 0.13.0 · gather the four signals first, then let the pure policy decide the kind.
+        // The old order checked files first, so a chat app copying an image (which puts both a
+        // cached file path and a bitmap) was filed as a file card.
+        string[] formats = Array.Empty<string>();
+        try { formats = Clipboard.GetDataObject()?.GetFormats(false) ?? Array.Empty<string>(); }
+        catch (Exception e) when (e is ExternalException or IOException or UnauthorizedAccessException)
+        {
+            Diag.Debug("clipboard.capture", "format list unavailable", ("error", e.GetType().Name));
+        }
+        bool hasText = Clipboard.ContainsText();
+        bool hasImage = Clipboard.ContainsImage() || HasRawImage();
+        bool isRichText = formats.Any(f => f.Equals("Rich Text Format", StringComparison.OrdinalIgnoreCase)
+                                        || f.Equals("Csv", StringComparison.OrdinalIgnoreCase)
+                                        || f.Equals(TextDataFormat.Html.ToString(), StringComparison.OrdinalIgnoreCase));
+        string[]? files = null;
         if (Clipboard.ContainsFileDropList())
         {
-            var files = Clipboard.GetFileDropList().Cast<string>().Where(f => !string.IsNullOrEmpty(f)).ToList();
-            if (files.Count > 0) onClip(Enrich(new ClipItem { Kind = ClipKind.Files, Files = files, Hash = Classify.HashFiles(files) }), null);
-            return;
+            var list = Clipboard.GetFileDropList().Cast<string>().Where(f => !string.IsNullOrEmpty(f)).ToArray();
+            if (list.Length > 0) files = list;
         }
-        if (Clipboard.ContainsText())
+        // HasRawImage()/ContainsImage() are cheap; a registered raw-image format may still be
+        // present when WPF's ContainsImage() returns false, so combine both rather than trusting one.
+        bool singleCached = files is { Length: 1 }
+            && ClipboardContentPolicy.IsCachedImage(files[0], CacheFolders);
+        var choice = ClipboardContentPolicy.Choose(files?.Length ?? 0, hasText, hasImage, isRichText, singleCached);
+
+        switch (choice)
         {
-            var text = Clipboard.GetText();
-            if (string.IsNullOrWhiteSpace(text) || text.Length > MaxText) return;
-            onClip(Enrich(new ClipItem
+            case ClipChoice.Text:
+                CaptureText();
+                return;
+            case ClipChoice.Files:
+                if (files != null) onClip(Enrich(new ClipItem
+                {
+                    Kind = ClipKind.Files, Files = files.ToList(), Hash = Classify.HashFiles(files),
+                }), null);
+                return;
+            case ClipChoice.ImageFile:
+                // Single cached image file: read its bytes and treat it as an image, not a path.
+                if (files != null && ReadCachedImageFile(files[0]) is { } cached)
+                    StoreImage(cached);
+                return;
+            case ClipChoice.Image:
+                if (ReadImage() is { } image) StoreImage(image);
+                return;
+        }
+    }
+
+    void StoreImage(CapturedImage image) => onClip(Enrich(new ClipItem
+    {
+        Kind = ClipKind.Image,
+        Hash = ImageHash.Of(image.Bitmap),
+        ImageFormat = image.FormatId,
+        OriginalBytes = image.Bytes,
+    }), image.Bitmap);
+
+    // A chat app's cached image file is read as raw bytes and decoded through the same path as a
+    // native clipboard image; the original bytes are kept so pasting stays lossless.
+    CapturedImage? ReadCachedImageFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > MaxImageBytes) return null;
+            var bytes = File.ReadAllBytes(path);
+            if (Decode(new MemoryStream(bytes)) is not { } bmp) return null;
+            if (!WithinPixelLimit(bmp)) return null;
+            // An unknown cache extension (.tmp, hash-only names, ...) still decodes fine, but we
+            // must not label its bytes as a format we didn't verify. Re-encode those to PNG so the
+            // file name (.png), FormatId (null) and on-disk bytes always agree.
+            string? id = ImageFormats.FromExtension(Path.GetExtension(path));
+            if (id == null)
             {
-                Kind = Classify.Text(text),
-                Text = text,
-                Html = Rich(TextDataFormat.Html),
-                Rtf = Rich(TextDataFormat.Rtf),
-                Hash = Classify.HashText(text),
-            }), null);
+                var encoded = new MemoryStream();
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(bmp));
+                png.Save(encoded);
+                bytes = encoded.ToArray();
+            }
+            return new CapturedImage { Bitmap = bmp, Bytes = bytes, FormatId = id };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            Diag.Warn("clipboard.capture", "cached image file unreadable", ("error", e.GetType().Name));
+            return null;
+        }
+    }
+
+    void CaptureText()
+    {
+        // 0.13.0 · check the raw memory block BEFORE GetText() copies a huge string into managed
+        // memory. GlobalSize==0 means the format is absent or the clipboard was locked; in that
+        // case fall through to the old read-then-check behaviour rather than dropping a copy.
+        long raw = Native.ClipboardDataSize(CfUnicodeText);
+        if (raw > SizeLimits.TextDataLimit(MaxText))
+        {
+            Diag.Warn("clipboard.capture", "text rejected by pre-check", ("bytes", raw), ("limit", MaxText));
             return;
         }
-        if ((Clipboard.ContainsImage() || HasRawImage()) && ReadImage() is { } image)
-            onClip(Enrich(new ClipItem
-            {
-                Kind = ClipKind.Image,
-                Hash = ImageHash.Of(image.Bitmap),
-                ImageFormat = image.FormatId,
-                OriginalBytes = image.Bytes,
-            }), image.Bitmap);
+        var text = Clipboard.GetText();
+        if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxText) return;
+        onClip(Enrich(new ClipItem
+        {
+            Kind = Classify.Text(text),
+            Text = text,
+            Html = Rich(TextDataFormat.Html),
+            Rtf = Rich(TextDataFormat.Rtf),
+            Hash = Classify.HashText(text),
+        }), null);
     }
+
+    bool WithinPixelLimit(BitmapSource bmp) =>
+        SizeLimits.WithinPixelLimit(bmp.PixelWidth, bmp.PixelHeight, MaxImagePixels);
 
     // Attach the provenance that makes "只搜浏览器里复制的内容" possible. The owner was already
     // sampled in Notify(); the format list is best-effort and never blocks a capture.
@@ -410,7 +509,7 @@ sealed class ClipboardWatcher
         public string? FormatId;
     }
 
-    static CapturedImage? ReadImage()
+    CapturedImage? ReadImage()
     {
         string[] formats = Array.Empty<string>();
         string flavours = "";
@@ -419,11 +518,22 @@ sealed class ClipboardWatcher
             formats = Clipboard.GetDataObject()?.GetFormats(false) ?? Array.Empty<string>();
             flavours = string.Join(",", formats.Take(12));
             string? id = ImageFormats.Best(formats, out string? readFormat);
+            if (id != null && readFormat != null)
+            {
+                // 0.13.0 · GlobalSize before GetData(), so an oversized image is never copied.
+                long raw = Native.ClipboardDataSize(Native.RegisterClipboardFormat(readFormat));
+                if (raw > MaxImageBytes)
+                {
+                    Diag.Warn("clipboard.capture", "image rejected by pre-check",
+                        ("fmt", id), ("bytes", raw), ("limit", MaxImageBytes));
+                    return null;
+                }
+            }
             if (id != null && readFormat != null && Clipboard.GetData(readFormat) is MemoryStream stream)
             {
                 var bytes = stream.ToArray();
                 if (bytes.Length > 0 && bytes.Length <= MaxImageBytes
-                    && Decode(new MemoryStream(bytes)) is { } exact)
+                    && Decode(new MemoryStream(bytes)) is { } exact && WithinPixelLimit(exact))
                 {
                     Diag.Info("clipboard.capture", "image native format",
                         ("fmt", id), ("bytes", bytes.Length), ("flavours", flavours));
@@ -444,10 +554,22 @@ sealed class ClipboardWatcher
         // This is the ONLY source of history images with ImageFormat=null — worth logging.
         try
         {
+            // 0.13.0 · an uncompressed DIB can be enormous; check the block before GDI+ decodes it.
+            long dib = Math.Max(Native.ClipboardDataSize(CfDibV5), Native.ClipboardDataSize(CfDib));
+            if (dib > SizeLimits.DibByteLimit(MaxImageBytes))
+            {
+                Diag.Warn("clipboard.capture", "DIB rejected by pre-check", ("bytes", dib), ("limit", MaxImageBytes));
+                return null;
+            }
             using var img = Forms.Clipboard.GetImage();
             if (img == null)
             {
                 Diag.Warn("clipboard.capture", "GDI+ returned no image", ("flavours", flavours));
+                return null;
+            }
+            if (!SizeLimits.WithinPixelLimit(img.Width, img.Height, MaxImagePixels))
+            {
+                Diag.Warn("clipboard.capture", "image rejected by pixel limit", ("w", img.Width), ("h", img.Height));
                 return null;
             }
             var ms = new MemoryStream();

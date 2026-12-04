@@ -20,6 +20,13 @@ sealed class Settings
     public bool RevealAtTopEdge { get; set; } = true;
     public int MaxItems { get; set; } = 200;
     public int RetentionDays { get; set; }                 // 0 = keep forever
+    // 0.13.0 · multi-dimensional history budget. Oversize items are rejected at capture time;
+    // totals are enforced by ClipStore.Sweep() on save and hourly. Defaults preserve 0.12.1 behaviour.
+    public int MaxTextItemBytes { get; set; } = SizeLimits.DefaultMaxTextBytes;
+    public long MaxTotalTextBytes { get; set; } = SizeLimits.DefaultMaxTotalTextBytes;
+    public int MaxImageItemBytes { get; set; } = SizeLimits.DefaultMaxImageBytes;
+    public long MaxImagePixels { get; set; } = SizeLimits.DefaultMaxImagePixels;
+    public long MaxImageDiskBytes { get; set; } = SizeLimits.DefaultMaxImageDiskBytes;
     public List<string> ExcludedApps { get; set; } = new() { "1Password", "Bitwarden", "KeePass", "KeePassXC" };
 
     // Search. Both are local-only: no data leaves the machine, and turning them off keeps the
@@ -75,6 +82,9 @@ sealed class Settings
     // 0.11.0 · set when a corrupt file had to be quarantined, so the UI can tell the user once
     // instead of silently losing settings/history. Cleared by AppController after it reports.
     public static bool LoadRecovered { get; set; }
+    // 0.13.0 · set when history was actually rebuilt from the rolling .bak, so the startup
+    // notice can say "restored from backup" instead of the generic "some data was damaged".
+    public static bool LoadRestored { get; set; }
 
     public static Settings Load()
     {

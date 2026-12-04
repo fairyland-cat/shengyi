@@ -27,6 +27,9 @@ sealed class LineWindow : Window
     const double FilterTopGap = 40;
     static double Sag => Theme.RopeSag;
     static double FilterBottom => BarTop + FilterTopGap + SearchFilterPanel.PanelHeight;
+    // 0.13.0 · a short live message sits under the keyboard bar, inside a strip that grows only
+    // while the banner is visible so screenshots and the normal hover zone stay unchanged.
+    static double BannerTop => BarTop + 38;
 
     // Grow the strip when the rope dips further or the cards are enlarged, so nothing is clipped.
     // The keyboard bar sits below the deepest possible card, not at a fixed offset.
@@ -56,9 +59,12 @@ sealed class LineWindow : Window
     readonly GradientStop[] fadeStops = { new(), new(), new(), new() };
     double lastGradientOffset = double.NaN;
     bool gradientActive, fadeReady;
-    readonly Border hint, searchBar, tabBar, helpBar;
+    readonly Border hint, searchBar, tabBar, helpBar, banner;
     readonly Border searchClear;
     readonly TextBlock hintText = new() { Foreground = Brushes.White, FontSize = 12 };
+    readonly TextBlock bannerText;
+    bool bannerVisible;
+    readonly DispatcherTimer bannerTimer = new() { Interval = TimeSpan.FromMilliseconds(4000) };
     readonly StackPanel bar = new() { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
     readonly TextBox search;
     readonly TextBlock placeholder, keysHelp;
@@ -120,6 +126,39 @@ sealed class LineWindow : Window
             IsHitTestVisible = false,
             Child = hintText,
         };
+
+        bannerText = new TextBlock
+        {
+            Foreground = Brushes.White,
+            FontSize = 12,
+            MaxWidth = 560,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var bannerClose = new TextBlock
+        {
+            Text = "\uE711",
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 10,
+            Foreground = Brushes.White,
+            Cursor = Cursors.Hand,
+            ToolTip = S.BannerClose,
+            Margin = new Thickness(10, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        bannerClose.MouseLeftButtonUp += (_, e) => { e.Handled = true; HideBanner(); };
+        var bannerRow = new DockPanel();
+        DockPanel.SetDock(bannerClose, Dock.Right);
+        bannerRow.Children.Add(bannerClose);
+        bannerRow.Children.Add(bannerText);
+        banner = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 5, 8, 5),
+            Visibility = Visibility.Collapsed,
+            Child = bannerRow,
+        };
+        bannerTimer.Tick += (_, _) => HideBanner();
 
         // Keyboard-mode bar: search box, filter tabs, key help.
         search = new TextBox
@@ -247,6 +286,7 @@ sealed class LineWindow : Window
         shelf.Children.Add(viewport);
         shelf.Children.Add(hint);
         shelf.Children.Add(bar);
+        shelf.Children.Add(banner);
         shelf.Children.Add(filterPanel);
         shelf.RenderTransform = slide;
         Content = new Grid { ClipToBounds = true, Children = { shelf } };
@@ -346,11 +386,36 @@ sealed class LineWindow : Window
     {
         if (!IsOut) return;
         IsOut = false;
+        HideBanner();
         KeyboardMode = false;
         searchTimer.Stop();
         actions.ClearMulti(); // a hidden line must not keep an invisible Ctrl+Click selection
         SetActivatable(false);
         SlideTo(-Height, EasingMode.EaseIn, 200, () => { if (!IsOut) Hide(); });
+    }
+
+    // 0.13.0 · action feedback that used to exist only as a tray balloon. Shown on the open
+    // line(s) for four seconds; never baked into --shots frames.
+    public void ShowBanner(string message)
+    {
+        if (!IsOut || Stage != null || string.IsNullOrEmpty(message)) return;
+        bannerText.Text = message;
+        banner.Visibility = Visibility.Visible;
+        bannerVisible = true;
+        bannerTimer.Stop();
+        bannerTimer.Start();
+        UpdateWindowHeight();
+        Relayout(false);
+    }
+
+    void HideBanner()
+    {
+        if (!bannerVisible) return;
+        bannerVisible = false;
+        bannerTimer.Stop();
+        banner.Visibility = Visibility.Collapsed;
+        UpdateWindowHeight();
+        if (IsOut) Relayout(false);
     }
 
     // Keyboard mode needs focus; otherwise the line must never steal it from the app you're working in.
@@ -415,6 +480,7 @@ sealed class LineWindow : Window
         var p = Theme.P;
         UpdateRopeGradient(force: true);
         hint.Background = Theme.B(p.Hint);
+        banner.Background = Theme.B(p.Hint);
         searchBar.Background = Theme.B(p.Panel);
         tabBar.Background = Theme.B(p.Panel);
         helpBar.Background = Theme.B(p.Hint);
@@ -476,7 +542,8 @@ sealed class LineWindow : Window
     // all follow the same height so the panel is never clipped or left outside the hit area.
     void UpdateWindowHeight()
     {
-        Height = Math.Max(PanelHeight, filterOpen ? FilterBottom + 16 : 0);
+        Height = Math.Max(Math.Max(PanelHeight, filterOpen ? FilterBottom + 16 : 0),
+                          bannerVisible ? BannerTop + 36 : 0);
         if (hwnd != IntPtr.Zero) Place();
     }
 
@@ -640,14 +707,25 @@ sealed class LineWindow : Window
         hint.Visibility = order.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (order.Count == 0)
         {
-            hintText.Text = store.Items.Count == 0 ? S.Hint : S.NoMatches;
+            // 0.13.0 · tell an empty search apart from an empty history: the first needs a
+            // different action ("clear the filters") than the second ("copy something").
+            bool narrowed = search.Text.Length > 0 || filter != Filter.All || filterOpen;
+            hintText.Text = store.Items.Count == 0 ? S.EmptyHistory
+                : narrowed ? S.EmptySearch : S.Hint;
             hint.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Canvas.SetLeft(hint, (W - hint.DesiredSize.Width) / 2);
             Canvas.SetTop(hint, LineTop + Sag + 12);
         }
+        if (bannerVisible)
+        {
+            banner.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Canvas.SetLeft(banner, (W - banner.DesiredSize.Width) / 2);
+            Canvas.SetTop(banner, BannerTop);
+        }
         double cards = order.Count == 0 ? LineTop + Sag + 12 + hint.DesiredSize.Height
             : CardTop + Sag + CardView.PegDropScaled + tallest + 6;
         contentBottom = KeyboardMode ? (filterOpen ? FilterBottom : BarTop + 34) : cards;
+        if (bannerVisible) contentBottom = Math.Max(contentBottom, BannerTop + 32);
     }
 
     // Only cards near the visible stretch exist as elements; the history can be long.
