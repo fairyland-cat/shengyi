@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -257,6 +258,17 @@ sealed class ClipStore : IDisposable
     readonly Dictionary<string, DispatcherTimer> pending = new(StringComparer.OrdinalIgnoreCase);
     readonly FileSystemWatcher watcher;
 
+    // 0.15.0 · startup writes only when something actually changed. Every path that can mutate
+    // Items during startup must set loadDirty / return true here, otherwise the change exists
+    // only in memory (no journal record yet) and a crash before the first save would lose it.
+    bool loadDirty;
+    // 0.15.0 · snapshot writing runs on a background task. The UI thread only takes a reference
+    // snapshot and flushes the journal; clearing it is safe only when no new delta was appended
+    // in between. compactGate serialises writers and guards journalOps.
+    readonly object compactGate = new();
+    Task? compactTask;
+    readonly List<ClipItem> replayBuffer = new();
+
     public ClipStore(Func<Settings> settings)
     {
         this.settings = settings;
@@ -265,15 +277,16 @@ sealed class ClipStore : IDisposable
         sweepTimer.Tick += (_, _) => Sweep();
         Items.CollectionChanged += (_, _) => Version++; // add / remove / move invalidates the index
         Load();
-        ImportOldLine();
-        ReplayJournal();
+        bool dirty = loadDirty;
+        dirty |= ImportOldLine();
+        dirty |= ReplayJournal() > 0;
         RecomputeUsage();
         RebuildLookup();
         Index.Reset(Items);
-        Sweep();
-        // Snapshot + empty journal is the normal state after startup; any replayed or swept
-        // change is persisted now so a later crash cannot depend on the delta log.
-        ForceCompact();
+        dirty |= Sweep() > 0;
+        // Snapshot + empty journal is the normal state after startup. Only a startup that really
+        // changed something writes a new snapshot; the normal no-change path stays read-only.
+        if (dirty) ForceCompact();
         sweepTimer.Start();
 
         // Notices edits saved by Paint and images deleted by hand.
@@ -652,7 +665,7 @@ sealed class ClipStore : IDisposable
                 Settings.LoadRecovered = true;
                 Diag.Warn("history", "bad clips skipped", ("count", skipped), ("kept", Items.Count));
             }
-            if (enriched) ScheduleSave();
+            if (enriched) { loadDirty = true; ScheduleSave(); }
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -682,56 +695,30 @@ sealed class ClipStore : IDisposable
             Settings.LoadRecovered = AtomicFile.Quarantine(IndexPath, DateTime.UtcNow) || restored;
             try { Diag.Warn("history", "file unreadable", ("restored", restored), ("recovered", Settings.LoadRecovered), ("error", e.GetType().Name)); }
             catch { /* logging must never break startup */ }
-            if (restored) ScheduleSave();
+            if (restored) { loadDirty = true; ScheduleSave(); }
         }
     }
 
     // 0.14.0 · replay deltas written after the last snapshot. Unknown ids are ignored, and
     // duplicate ops are harmless, so a crash between append and compaction cannot lose or
     // duplicate a card.
-    void ReplayJournal()
+    int ReplayJournal()
     {
-        int applied = 0;
-        foreach (var json in Journal.Read(JournalPath))
+        int applied = JournalReplay.Apply(Journal.Read(JournalPath), Items, replayBuffer,
+            _ => Diag.Warn("journal", "bad record skipped"));
+        if (applied > 0)
         {
-            try
-            {
-                var rec = JsonSerializer.Deserialize<JournalRecord>(json);
-                if (rec == null) continue;
-                if (rec.Op == "clear") { Items.Clear(); applied++; continue; }
-                if (rec.Op is "add" or "update" && rec.Item != null)
-                {
-                    int at = IndexOfId(rec.Item.Id);
-                    if (at < 0) Items.Insert(0, rec.Item); else Items[at] = rec.Item;
-                    applied++;
-                    continue;
-                }
-                if (rec.Id is null) continue;
-                int idx = IndexOfId(rec.Id);
-                if (idx < 0) continue;
-                if (rec.Op == "remove") Items.RemoveAt(idx);
-                else if (rec.Op == "bump" && idx > 0) Items.Move(idx, 0);
-                else continue;
-                applied++;
-            }
-            catch (JsonException je)
-            {
-                Diag.Warn("journal", "bad record skipped", ("error", je.GetType().Name));
-            }
+            Items.Clear();
+            foreach (var item in replayBuffer) Items.Add(item);
+            Diag.Warn("journal", "deltas replayed", ("count", applied));
         }
-        if (applied > 0) Diag.Warn("journal", "deltas replayed", ("count", applied));
-    }
-
-    int IndexOfId(string id)
-    {
-        for (int i = 0; i < Items.Count; i++) if (Items[i].Id == id) return i;
-        return -1;
+        return applied;
     }
 
     // 0.13.0 · rolling backup state. A successful write every 500 saves (or 24h) keeps a
     // recoverable .bak; a failed copy backs off 15 minutes so a full disk can't stall every save.
     const int BackupEverySaves = 500;
-    const int JournalCompactOps = 500;
+    const int JournalCompactOps = 2000;
     const long JournalCompactBytes = 4L * 1024 * 1024;
     int savesSinceBackup;
     int journalOps;
@@ -759,28 +746,59 @@ sealed class ClipStore : IDisposable
             Diag.Warn("history", "journal append failed", ("error", e.GetType().Name), ("dropped", count));
         }
         pendingJournal.Clear();
-        journalOps += count;
+        lock (compactGate) journalOps += count;
         return count;
     }
 
-    // Write a fresh snapshot and start a new journal. Called on a schedule, on Dispose, and
-    // immediately after bulk edits that would otherwise need hundreds of delta records.
+    // 0.15.0 · the UI thread only flushes the journal and takes a reference snapshot;
+    // serialisation and disk I/O run on a chained background task, so a 50k-card snapshot no
+    // longer freezes the line. The journal is cleared only when no new delta was appended while
+    // the snapshot was being written; otherwise it is left intact (records are idempotent) and
+    // the next compaction will cover it. Backup frequency is unchanged (500 saves / 24 h).
     void Compact(bool backupDue)
     {
         FlushJournal();
-        try
+        int coveredOps;
+        long coveredBytes = Journal.Bytes(JournalPath);
+        lock (compactGate) coveredOps = journalOps;
+        var snapshot = Items.ToList();
+
+        Task prior;
+        lock (compactGate) prior = compactTask ?? Task.CompletedTask;
+        var task = prior.ContinueWith(_ =>
         {
-            var json = JsonSerializer.Serialize(Items.ToList());
-            AtomicFile.WriteText(IndexPath, json);
-            Journal.Clear(JournalPath);
-            journalOps = 0;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            Diag.Warn("history", "snapshot write failed", ("error", e.GetType().Name));
-            return; // the journal still holds every delta
-        }
-        if (!backupDue) return;
+            string? json = null;
+            try
+            {
+                json = JsonSerializer.Serialize(snapshot);
+                AtomicFile.WriteText(IndexPath, json);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Diag.Warn("history", "snapshot write failed", ("error", e.GetType().Name));
+            }
+            catch (Exception e)
+            {
+                Diag.Warn("history", "snapshot write failed", ("error", e.GetType().Name));
+            }
+            if (json == null) return; // the journal still holds every delta
+
+            try
+            {
+                dispatcher.BeginInvoke(() =>
+                {
+                    lock (compactGate) journalOps = Math.Max(0, journalOps - coveredOps);
+                    Journal.TruncateKeeping(JournalPath, coveredBytes);
+                    if (backupDue) BackupNow();
+                });
+            }
+            catch (InvalidOperationException) { /* dispatcher shut down; Dispose writes the final snapshot */ }
+        }, TaskScheduler.Default);
+        lock (compactGate) compactTask = task;
+    }
+
+    void BackupNow()
+    {
         if (AtomicFile.CopyBackup(IndexPath))
         {
             lastBackupSuccessUtc = DateTime.UtcNow;
@@ -792,6 +810,27 @@ sealed class ClipStore : IDisposable
             lastBackupFailureUtc = DateTime.UtcNow;
             Diag.Warn("history", "backup failed, backing off 15 min");
         }
+    }
+
+    // Synchronous final write used on shutdown, after the caller has drained compactTask.
+    void CompactCore(List<ClipItem> snapshot, bool backupDue, bool clearJournal)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(snapshot);
+            AtomicFile.WriteText(IndexPath, json);
+            if (clearJournal)
+            {
+                Journal.Clear(JournalPath);
+                lock (compactGate) journalOps = 0;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Diag.Warn("history", "snapshot write failed", ("error", e.GetType().Name));
+            return; // the journal still holds every delta
+        }
+        if (backupDue) BackupNow();
     }
 
     void ForceCompact() => Compact(false);
@@ -806,10 +845,11 @@ sealed class ClipStore : IDisposable
     }
 
     // The screenshot version kept its photos in Line\; bring them over once.
-    void ImportOldLine()
+    bool ImportOldLine()
     {
         var old = Path.Combine(Root, "Line");
-        if (!Directory.Exists(old)) return;
+        if (!Directory.Exists(old)) return false;
+        bool imported = false;
         foreach (var f in new DirectoryInfo(old).GetFiles().OrderBy(f => f.CreationTimeUtc))
         {
             if (Thumbs.LoadFull(f.FullName) is not { } bmp) continue;
@@ -818,11 +858,12 @@ sealed class ClipStore : IDisposable
                 Kind = ClipKind.Image, Time = f.CreationTime, Width = bmp.PixelWidth, Height = bmp.PixelHeight, Hash = ImageHash.Of(bmp),
             };
             item.Image = item.Id + f.Extension.ToLowerInvariant();
-            try { File.Move(f.FullName, item.ImagePath!); Items.Insert(0, item); }
+            try { File.Move(f.FullName, item.ImagePath!); Items.Insert(0, item); imported = true; }
             catch (IOException) { }
         }
         try { Directory.Delete(old); } catch (IOException) { } // only when nothing is left
         ScheduleSave();
+        return imported;
     }
 
     public void Dispose()
@@ -830,6 +871,11 @@ sealed class ClipStore : IDisposable
         watcher.Dispose();
         sweepTimer.Stop();
         saveTimer.Stop();
-        Compact(false); // final snapshot; keeps the journal empty for the next launch
+        // Wait for any in-flight background snapshot before writing the final one; two writers
+        // racing on clips.json would leave an old snapshot with a cleared journal.
+        Task? pending;
+        lock (compactGate) pending = compactTask;
+        pending?.Wait();
+        CompactCore(Items.ToList(), backupDue: false, clearJournal: true);
     }
 }

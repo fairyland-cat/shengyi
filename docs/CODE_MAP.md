@@ -24,6 +24,7 @@
 | 剪贴板位图（0.12.1） | `Actions.cs`（`Copy()` 中 `bitmap` / `bitmapStream` 的生命周期） | 改图片写入剪贴板的格式、位图或流的释放时机；GDI+ 位图与其 backing stream 必须活过 `SetDataObject()`，早释放会让钉钉 / Chromium 读到损坏的 CF_BITMAP/CF_DIB |
 | 剪贴板预算与采集（0.13.0） | `SizeLimits.cs`、`ClipboardContentPolicy.cs`、`ImageFormats.cs`（`FromExtension`）、`Native.cs`（`ClipboardDataSize`）、`Watchers.cs`（预检 / 判别 / 缓存图）、`Settings.cs`（5 个预算字段）、`Clips.cs`（增量用量 / `SweepPreview` / `.bak` 恢复）、`AtomicFile.cs`、`Dialogs.cs`（预算卡片）、`LineWindow.cs`（Banner / 空状态）、`Theme.cs` + `Strings.cs`（2 套深色主题 / 文案）、`AppController.cs`（设置注入 / 提示）、`_verify` | 改采集上限、内容判别、预算清理规则、备份策略、就地提示或主题清单 |
 | 外观样式与大规模历史（0.14.0） | `Styles.cs`（样式 id / 默认值）、`Settings.cs`（2 个样式字段 + `MaxItems` 上限）、`Theme.cs`（快照属性）、`LineWindow.cs`（绳笔触 / `rank` 表 / 装饰只遍历可见卡片）、`CardView.cs`（夹面绘制）、`Ui.cs`（预览）、`Dialogs.cs` + `Strings.cs`（下拉框与文案）、`Clips.cs`（Hash 字典 / 清理早退 / 增量索引挂接 / 日志回放）、`SearchIndex.cs`（按卡片实例的 postings）、`Journal.cs`（快照 + 增量日志）、`_verify` | 改样式 id / 几何槽位、索引键、日志帧格式、压缩阈值、上限范围 |
+| 大规模历史启动与写盘（0.15.0） | `Clips.cs`（dirty 标志 / 后台压缩 / `Dispose` 同步等待 / 阈值）、`JournalReplay.cs`（链表 + Id 字典回放）、`Journal.cs`（`TruncateKeeping`）、`_verify`（回放等价 / 截断 / 黄金基线）、`scripts/bench-large.ps1` | 改回放语义、压缩触发或截断规则、启动变更路径；新增启动期变更路径必须置 `loadDirty`，否则变更只存在于内存 |
 | 发布 | `scripts/build-release.ps1`、`check-version.ps1`、`check-release.ps1` | 发布链路本身；日常改动无需动 |
 
 **实例（0.8.0，把统计窗口从天改成分钟）** 实际联动 12 处：新增 `FreqWindow.cs`；改 `Clips.cs`（截止与计数）、`Settings.cs`（字段 + 旧 `FreqWindowDays` ×1440 迁移）、`Theme.cs`（快照）、`Dialogs.cs`（可输入数字步进器）、`Ui.cs`（步进器实现）、`Strings.cs`（单位与提示）、`CardView.cs`（悬浮提示易读单位）；改 `_verify/Program.cs` + `verify.csproj`；改 `README.md`、`CHANGELOG.md`、`shengyi.csproj`、`installer/shengyi.iss`；最后重拍全部截图。只搜 `FreqWindowDays` 会漏掉 README 里的「近 N 天」、CHANGELOG、截图版本号和旧配置迁移。
@@ -71,6 +72,7 @@ powershell -File scripts\impact.ps1 -Keyword FreqWindowMinutes
 - **0.14.0 样式与几何**：`LineStyles` / `PegStyles` 的 id 只能追加，不能改已有 id 的含义；样式只改笔触与夹面，`Sag` / `PegDrop` / `xs` / 卡片 `SizeOf` 不得随样式变化。固定卡与便签必须保持各自的视觉区分，`Theme.Names` 与 `S.ThemeNames` 仍须同序同长。
 - **0.14.0 大规模历史**：`byHash` / `unpinnedCount` / `oldestUnpinned` 必须与 `Items` 同步（新增、删除、去重、置顶、改 Hash 都要更新），否则清理早退会漏删；新增影响顺序的变更仍需 `BumpRank()`。搜索索引 postings 按 `ClipItem` 实例作键，禁止改回列表下标——置顶 / 去重移动卡片会让所有下标失效。所有直接改 `Items` 的新路径都要显式调用 `Index.Add/Remove/Update/Reset`。
 - **0.14.0 持久化**：`clips.json` 仍是可读快照，但不能再假定每次保存都整表重写；`clips.journal` 的帧格式是 `<UTF-8 字节数>\t<json>\n`，尾部无 `\n` 的半条必须忽略并截断。回放操作要幂等（按 `Id` 查找），压缩快照成功后才能清空日志；`.bak` / `.bad` 与 `Settings.LoadRestored` / `LoadRecovered` 的语义不得混用。
+- **0.15.0 启动与写盘**：回放必须逐条等价于旧的线性路径（重复 Id 取第一个、原位替换、首节点 bump 不计数），实现位于零依赖的 `JournalReplay.cs`，禁止改回按列表下标的写法。启动期任何改动 `Items` 的路径都要置 `loadDirty` 或返回 true，否则该变更尚无 journal 记录，崩溃即丢失。后台压缩只能截断快照已覆盖的 journal 字节数（`TruncateKeeping`），不得用 `Clear()` 删除并发新增；`Dispose()` 必须先等待后台任务再写最终快照。`.bak` 仍按 500 次保存 / 24 h 滚动，阈值 2000 只影响非备份压缩。`_verify` 里的搜索黄金签名是 v0.14.0 的结果冻结，v0.16.0 改索引后必须保持一致。
 
 ---
 

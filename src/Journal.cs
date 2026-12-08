@@ -67,6 +67,20 @@ static class Journal
         catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
+    // 0.15.0 · background compaction keeps only the records it has already folded into the
+    // snapshot. Anything appended while serialisation was running stays on disk for the next
+    // startup. Unlike Clear(), this can never erase a concurrent delta.
+    public static void TruncateKeeping(string path, long keepBytes)
+    {
+        try
+        {
+            if (!File.Exists(path)) return;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None);
+            if (fs.Length > keepBytes) fs.SetLength(keepBytes);
+        }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
     public static long Bytes(string path) =>
         File.Exists(path) ? new FileInfo(path).Length : 0;
 }

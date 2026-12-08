@@ -228,12 +228,13 @@ powershell -File scripts\check-release.ps1            # 单独复验产物与源
 |---|---|
 | `CHANGELOG.md`、`docs/CODE_MAP.md` | 版本记录、代码地图（影响面矩阵、设计约束与发布流水线） |
 | `scripts/build-release.ps1` | 一次生成便携版、安装版、源码包（自动重拍截图并调用校验） |
-| `scripts/check-version.ps1`、`scripts/check-release.ps1`、`scripts/impact.ps1` | 版本一致性、产物与源码包校验、改动影响面查询 |
+| `scripts/check-version.ps1`、`scripts/check-release.ps1`、`scripts/impact.ps1`、`scripts/bench-large.ps1` | 版本一致性、产物与源码包校验、改动影响面查询、5 万条历史冷启动 / 内存基准 |
 | `src/AppController.cs` | 启动、托盘菜单、设置 |
 | `src/Watchers.cs` | 剪贴板监听、全局快捷键、Win+V / Esc 钩子、读取前预检、内容判别与图片原始字节捕获 |
 | `src/SizeLimits.cs`、`src/ClipboardContentPolicy.cs` | 尺寸预检换算、像素无溢出比较、预算单位换算；文件 + 位图 / 缓存单图 / 富文本的内容判别（零依赖纯逻辑） |
 | `src/Clips.cs` | 剪贴项与便签模型、类型识别、历史存储、免清理规则、用量统计与多维预算清理、取用计数与智能排序；Hash 去重字典、O(1) 清理早退、增量日志挂接 |
-| `src/Journal.cs` | `clips.journal` 增量日志：UTF-8 字节长度分帧、尾部半条截断、清空与体积查询（零依赖） |
+| `src/Journal.cs` | `clips.journal` 增量日志：UTF-8 字节长度分帧、尾部半条截断、清空、按字节截断与体积查询（零依赖） |
+| `src/JournalReplay.cs` | 增量日志回放：链表 + Id 字典的 O(条数+增量数) 实现，与旧线性路径逐条等价（零依赖纯逻辑） |
 | `src/Styles.cs` | 晾衣绳与夹子样式 id、默认值、笔触宽度与夹子尺寸（零依赖纯逻辑） |
 | `src/FreqWindow.cs` | 统计时间窗口的分钟换算、钳制、旧 `settings.json`「天数」迁移与 UTC 截止计算（零依赖纯逻辑） |
 | `src/CardTints.cs` | 按类型配色的 10 套方案、绳子渐变 stop 计算、粘贴自带颜色与 WCAG 对比度保护 |
