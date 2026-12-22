@@ -240,9 +240,56 @@ sealed class ClipStore : IDisposable
     {
         foreach (var item in Items) Retag(item, force: true);
         Version++;                 // tags are part of the indexed metadata
-        Index.Reset(Items);
+        Index.Reset(Items);        // rebuild resets the shard set; restart the cold build
+        ScheduleShards();
         ForceCompact();            // every card's tags changed; a snapshot is cheaper than N deltas
         ScheduleSave();
+    }
+
+    // 0.16.0 · build one shard at a time. TakeShard/CommitShard run on the UI thread; only the
+    // pure Norm computation runs on the worker. Each completion schedules the next shard, so a
+    // 50k history is folded in gradually without a startup stall or a long UI freeze.
+    void ScheduleShards()
+    {
+        lock (shardGate)
+        {
+            if (shardStopped || shardRunning || Index.UnindexedCount == 0) return;
+            shardRunning = true;
+            shardGeneration = Index.Generation;
+        }
+        int gen = shardGeneration;
+        var cards = Index.TakeShard(SearchIndex.ShardSize);
+        if (cards.Count == 0)
+        {
+            lock (shardGate) shardRunning = false;
+            return;
+        }
+        Task.Run(() => SearchIndex.BuildNorms(cards)).ContinueWith(t =>
+        {
+            Dictionary<ClipItem, string>? norms = null;
+            bool ok = t.Status == TaskStatus.RanToCompletion;
+            if (ok) norms = t.Result;
+            try
+            {
+                dispatcher.BeginInvoke(() =>
+                {
+                    if (ok && norms != null) Index.CommitShard(gen, cards, norms);
+                    else Index.ReturnShard(cards);
+                    bool more;
+                    lock (shardGate)
+                    {
+                        shardRunning = false;
+                        more = !shardStopped && Index.UnindexedCount > 0;
+                    }
+                    if (more) ScheduleShards();
+                });
+            }
+            catch (InvalidOperationException)
+            {
+                Index.ReturnShard(cards); // dispatcher shut down; the index is disposable anyway
+                lock (shardGate) shardRunning = false;
+            }
+        }, TaskScheduler.Default);
     }
 
     const int MaxUseTimes = 2000;          // safety cap per card
@@ -269,6 +316,14 @@ sealed class ClipStore : IDisposable
     Task? compactTask;
     readonly List<ClipItem> replayBuffer = new();
 
+    // 0.16.0 · cold shards are built one at a time off the UI thread. shardGate guards the
+    // scheduler flags; BuildNorms is pure so the worker may read cards while the UI thread edits
+    // them — a generation bump makes any stale result get discarded on commit.
+    readonly object shardGate = new();
+    bool shardRunning;
+    bool shardStopped;
+    int shardGeneration;
+
     public ClipStore(Func<Settings> settings)
     {
         this.settings = settings;
@@ -288,6 +343,7 @@ sealed class ClipStore : IDisposable
         // changed something writes a new snapshot; the normal no-change path stays read-only.
         if (dirty) ForceCompact();
         sweepTimer.Start();
+        ScheduleShards(); // 0.16.0 · finish indexing cold history off the UI thread
 
         // Notices edits saved by Paint and images deleted by hand.
         watcher = new FileSystemWatcher(ImageDir) { NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size };
@@ -871,6 +927,7 @@ sealed class ClipStore : IDisposable
         watcher.Dispose();
         sweepTimer.Stop();
         saveTimer.Stop();
+        lock (shardGate) shardStopped = true; // in-flight shards are disposable; do not re-schedule
         // Wait for any in-flight background snapshot before writing the final one; two writers
         // racing on clips.json would leave an old snapshot with a cleared journal.
         Task? pending;

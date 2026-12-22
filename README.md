@@ -250,7 +250,7 @@ powershell -File scripts\check-release.ps1            # 单独复验产物与源
 | `src/SmartTags.cs` | 本地正则实体识别、身份证 / 银行卡校验位、标签名与别名 |
 | `src/QuickLookWindow.cs` | 快速查看窗口（含来源程序与标签信息条） |
 | `src/SearchPanel.cs` | 键盘模式下的来源 / 标签 / 类型 / 文件类别 / 时间筛选抽屉 |
-| `src/SearchIndex.cs`、`src/SearchQuery.cs` | 内存 trigram 全文索引（按卡片实例增量维护）、查询解析（关键词、拼音、模糊、结构化筛选） |
+| `src/SearchIndex.cs`、`src/SearchQuery.cs` | 内存 trigram 全文索引（按卡片实例增量维护、热片 + 后台分片构建）、查询解析（关键词、拼音、模糊、结构化筛选） |
 | `src/Pinyin.cs`、`src/PinyinData.cs` | 汉字转拼音与内置读音码表 |
 | `src/LineWindow.cs` | 每块屏幕上的晾衣绳：布局、滚动、键盘模式、分类筛选、绳子样式、就地提示与空状态；可见卡片装饰更新 |
 | `src/CardView.cs` | 单张卡片（含便签纸样式）：外观、摆动、手势、尺寸缩放 |

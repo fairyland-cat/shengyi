@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not $Exe) { $Exe = Join-Path (Join-Path $PSScriptRoot '..') 'dist\shengyi-0.15.0-portable.exe' }
+if (-not $Exe) { $Exe = Join-Path (Join-Path $PSScriptRoot '..') 'dist\shengyi-0.16.0-portable.exe' }
 if (-not (Test-Path $Exe)) { throw "Executable not found: $Exe" }
 if (Get-Process shengyi -ErrorAction SilentlyContinue) { throw 'Quit the running shengyi instance first.' }
 
