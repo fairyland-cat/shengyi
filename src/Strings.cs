@@ -132,6 +132,14 @@ static class S
     public static string Retention => T("Delete after", "自动删除");
     public static string Never => T("Never", "永不");
     public static string Days => T("{0} d", "{0} 天");
+    // 0.17.0 · opt-in cold archive
+    public static string ArchiveTitle => T("Archive old clips", "归档旧记录");
+    public static string ArchiveNote => T("Move cold clips to archive.json; still searchable, restored on hit",
+                                          "把旧记录移入 archive.json；仍可搜索，命中时自动取回");
+    public static string ArchiveAfterTitle => T("Archive after", "归档阈值");
+    public static string ArchiveAfterNote => T("Unused, unpinned clips older than this are archived",
+                                               "超过此天数且未使用、未固定的记录会被归档");
+    public static string ArchiveDaysUnit => T(" d", " 天");
 
     // 0.13.0 · usage & multi-dimensional budgets. Decimal units: 1 MB = 1,000,000 bytes.
     public static string SectionBudget => T("Storage budget", "存储预算");

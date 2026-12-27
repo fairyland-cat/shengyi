@@ -20,6 +20,10 @@ sealed class Settings
     public bool RevealAtTopEdge { get; set; } = true;
     public int MaxItems { get; set; } = 200;
     public int RetentionDays { get; set; }                 // 0 = keep forever
+    // 0.17.0 · opt-in cold-history archive. Off by default so an upgrade keeps 0.16.0 behaviour;
+    // when enabled, cold cards move to archive.json but remain searchable and are recalled on hit.
+    public bool ArchiveEnabled { get; set; }
+    public int ArchiveAfterDays { get; set; } = Archive.DefaultAfterDays;
     // 0.13.0 · multi-dimensional history budget. Oversize items are rejected at capture time;
     // totals are enforced by ClipStore.Sweep() on save and hourly. Defaults preserve 0.12.1 behaviour.
     public int MaxTextItemBytes { get; set; } = SizeLimits.DefaultMaxTextBytes;

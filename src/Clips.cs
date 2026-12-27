@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
@@ -170,8 +171,34 @@ sealed class ClipStore : IDisposable
     public static string ImageDir => Path.Combine(Root, "Images");
     static string IndexPath => Path.Combine(Root, "clips.json");
     static string JournalPath => Path.Combine(Root, "clips.journal");
+    static string ArchivePath => Path.Combine(Root, "archive.json");
 
     public ObservableCollection<ClipItem> Items { get; } = new();
+    // 0.17.0 · cold cards live here instead of the hot snapshot, but the search index sees the
+    // union so a query never loses history. A hit recalls the card back into Items on demand.
+    readonly List<ClipItem> archived = new();
+    readonly HashSet<ClipItem> archivedSet = new();
+    readonly AllCardsView allCards;
+    bool archiveDirty;
+
+    sealed class AllCardsView : IReadOnlyList<ClipItem>
+    {
+        readonly ObservableCollection<ClipItem> hot;
+        readonly List<ClipItem> cold;
+        public AllCardsView(ObservableCollection<ClipItem> hot, List<ClipItem> cold)
+        {
+            this.hot = hot;
+            this.cold = cold;
+        }
+        public int Count => hot.Count + cold.Count;
+        public ClipItem this[int i] => i < hot.Count ? hot[i] : cold[i - hot.Count];
+        public IEnumerator<ClipItem> GetEnumerator()
+        {
+            foreach (var item in hot) yield return item;
+            foreach (var item in cold) yield return item;
+        }
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
     // 0.14.0 · O(1) dedupe and O(1) budget checks. All three are rebuilt on load and kept in
     // step on every mutation; Sweep only walks the whole list when a budget is actually exceeded.
     readonly Dictionary<string, ClipItem> byHash = new(StringComparer.Ordinal);
@@ -211,8 +238,13 @@ sealed class ClipStore : IDisposable
 
     public List<(ClipItem item, double score)> Search(SearchQuery q)
     {
-        Index.Refresh(Items, Version);
-        return Index.Search(q, settings().FuzzySearch);
+        Index.Refresh(allCards, Version);
+        var hits = Index.Search(q, settings().FuzzySearch);
+        // 0.17.0 · a cold hit is recalled into the hot list so Copy / Pin / Delete behave
+        // identically to any other card. Only cards actually matched by the user are recalled.
+        foreach (var (item, _) in hits)
+            if (archivedSet.Contains(item)) Recall(item);
+        return hits;
     }
 
     // Smart tags are derived, never authoritative: clips.json is still the only source of truth.
@@ -239,10 +271,12 @@ sealed class ClipStore : IDisposable
     public void RefreshTags()
     {
         foreach (var item in Items) Retag(item, force: true);
-        Version++;                 // tags are part of the indexed metadata
-        Index.Reset(Items);        // rebuild resets the shard set; restart the cold build
+        foreach (var item in archived) Retag(item, force: true);
+        Version++;                       // tags are part of the indexed metadata
+        Index.Reset(allCards, Items.Count); // rebuild resets the shard set; restart the cold build
         ScheduleShards();
-        ForceCompact();            // every card's tags changed; a snapshot is cheaper than N deltas
+        ForceCompact();                  // every card's tags changed; a snapshot is cheaper than N deltas
+        if (archived.Count > 0) SaveArchive();
         ScheduleSave();
     }
 
@@ -327,21 +361,25 @@ sealed class ClipStore : IDisposable
     public ClipStore(Func<Settings> settings)
     {
         this.settings = settings;
+        allCards = new AllCardsView(Items, archived);
         Directory.CreateDirectory(ImageDir);
         saveTimer.Tick += (_, _) => { saveTimer.Stop(); Save(); };
-        sweepTimer.Tick += (_, _) => Sweep();
+        sweepTimer.Tick += (_, _) => { Sweep(); if (ArchiveCold() > 0) { SaveArchive(); ScheduleSave(); } };
         Items.CollectionChanged += (_, _) => Version++; // add / remove / move invalidates the index
         Load();
+        LoadArchive();
         bool dirty = loadDirty;
         dirty |= ImportOldLine();
         dirty |= ReplayJournal() > 0;
         RecomputeUsage();
         RebuildLookup();
-        Index.Reset(Items);
+        Index.Reset(allCards, Items.Count);
         dirty |= Sweep() > 0;
+        dirty |= ArchiveCold() > 0;
         // Snapshot + empty journal is the normal state after startup. Only a startup that really
         // changed something writes a new snapshot; the normal no-change path stays read-only.
         if (dirty) ForceCompact();
+        if (archiveDirty) SaveArchive();
         sweepTimer.Start();
         ScheduleShards(); // 0.16.0 · finish indexing cold history off the UI thread
 
@@ -554,6 +592,17 @@ sealed class ClipStore : IDisposable
     public void ClearUnpinned()
     {
         foreach (var item in Items.Where(i => !i.IsFront).ToList()) Remove(item);
+        // A user clearing history expects archived cards to be gone too, not to reappear on search.
+        if (archived.Count > 0)
+        {
+            archived.Clear();
+            archivedSet.Clear();
+            Index.Reset(allCards, Items.Count);
+            ScheduleShards();
+            archiveDirty = true;
+            SaveArchive();
+            ScheduleSave();
+        }
     }
 
     // 0.13.0 · live usage, maintained incrementally so the settings panel and Sweep() never have
@@ -755,6 +804,87 @@ sealed class ClipStore : IDisposable
         }
     }
 
+    // 0.17.0 · cold snapshot kept beside clips.json. Absent or damaged archive is treated as
+    // empty (and quarantined) so a bad file never blocks startup; nothing is ever deleted here.
+    void LoadArchive()
+    {
+        try
+        {
+            if (!File.Exists(ArchivePath)) return;
+            var list = new List<ClipItem>();
+            var (_, skipped) = JsonRobust.MergeList(File.ReadAllText(ArchivePath), list);
+            foreach (var item in list)
+            {
+                if (item.Kind == ClipKind.Image && !File.Exists(item.ImagePath)) continue;
+                Retag(item);
+                archived.Add(item);
+                archivedSet.Add(item);
+            }
+            if (skipped > 0)
+            {
+                Settings.LoadRecovered = true;
+                Diag.Warn("archive", "bad archived clips skipped", ("count", skipped), ("kept", archived.Count));
+            }
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            Settings.LoadRecovered = AtomicFile.Quarantine(ArchivePath, DateTime.UtcNow);
+            try { Diag.Warn("archive", "file unreadable, quarantined", ("error", e.GetType().Name)); }
+            catch { /* logging must never break startup */ }
+        }
+    }
+
+    void SaveArchive()
+    {
+        try
+        {
+            AtomicFile.WriteText(ArchivePath, JsonSerializer.Serialize(archived));
+            archiveDirty = false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Diag.Warn("archive", "write failed", ("error", e.GetType().Name));
+        }
+    }
+
+    /// <summary>Move eligible cold cards out of the hot snapshot. Keeps the index's source as the
+    /// union so search results stay identical; returns the number moved.</summary>
+    int ArchiveCold()
+    {
+        var s = settings();
+        if (!s.ArchiveEnabled) return 0;
+        var cold = Archive.Select(Items, DateTime.Now, s.ArchiveAfterDays);
+        if (cold.Count == 0) return 0;
+        foreach (var item in cold)
+        {
+            Items.Remove(item);
+            archived.Add(item);
+            archivedSet.Add(item);
+        }
+        RebuildLookup();
+        Index.Reset(allCards, Items.Count); // archived cards stay on the on-demand fallback path
+        ScheduleShards();
+        BumpRank();
+        archiveDirty = true;
+        Diag.Debug("archive", "cold cards archived", ("count", cold.Count));
+        return cold.Count;
+    }
+
+    /// <summary>Bring a searched cold card back into the hot snapshot so every card action works.</summary>
+    void Recall(ClipItem item)
+    {
+        if (!archivedSet.Remove(item)) return;
+        archived.Remove(item);
+        int at = 0;
+        while (at < Items.Count && Items[at].Time > item.Time) at++;
+        Items.Insert(at, item);
+        RebuildLookup();
+        Index.Promote(item);
+        BumpRank();
+        archiveDirty = true;
+        ScheduleSave();
+    }
+
     // 0.14.0 · replay deltas written after the last snapshot. Unknown ids are ignored, and
     // duplicate ops are harmless, so a crash between append and compaction cannot lose or
     // duplicate a card.
@@ -893,6 +1023,7 @@ sealed class ClipStore : IDisposable
 
     void Save()
     {
+        if (archiveDirty) SaveArchive();
         savesSinceBackup += FlushJournal();
         bool due = AtomicFile.BackupDue(DateTime.UtcNow, lastBackupSuccessUtc, lastBackupFailureUtc,
                                         BackupEverySaves, savesSinceBackup);
@@ -934,5 +1065,6 @@ sealed class ClipStore : IDisposable
         lock (compactGate) pending = compactTask;
         pending?.Wait();
         CompactCore(Items.ToList(), backupDue: false, clearJournal: true);
+        if (archiveDirty) SaveArchive();
     }
 }

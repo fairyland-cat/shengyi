@@ -368,9 +368,14 @@ sealed class SettingsWindow : ChromeWindow
         var startup = new Toggle(startWithWindows);
         startup.Changed += () => StartWithWindows = startup.IsOn;
         // 0.14.0 · journalled storage + incremental index make five figures practical; an
-        // editable box replaces the old 50..2000 stepper so 10,000 is a few keystrokes away.
-        var max = Fields.NumberStepper(Math.Clamp(Result.MaxItems, 50, 50000), 50, 50000,
+        // editable box replaces the old 50..2000 stepper. 0.17.0 raises the ceiling to 200,000.
+        var max = Fields.NumberStepper(Math.Clamp(Result.MaxItems, 50, 200000), 50, 200000,
             v => Result.MaxItems = v, S.ItemsUnit);
+        var archiveOn = new Toggle(Result.ArchiveEnabled);
+        archiveOn.Changed += () => Result.ArchiveEnabled = archiveOn.IsOn;
+        var archiveDays = Fields.NumberStepper(
+            Math.Clamp(Result.ArchiveAfterDays, Archive.MinAfterDays, Archive.MaxAfterDays),
+            Archive.MinAfterDays, Archive.MaxAfterDays, v => Result.ArchiveAfterDays = v, S.ArchiveDaysUnit);
         var retention = new Segmented(Math.Max(0, Array.IndexOf(RetentionChoices, Result.RetentionDays)),
             RetentionChoices.Select(d => d == 0 ? S.Never : string.Format(S.Days, d)).ToArray()) { HorizontalAlignment = HorizontalAlignment.Stretch };
         retention.Changed += () => Result.RetentionDays = RetentionChoices[retention.Selected];
@@ -670,7 +675,9 @@ sealed class SettingsWindow : ChromeWindow
             Row(S.FreqWindowTitle, S.FreqWindowNote, freqWindow))));
         right.Children.Add(Spaced(Card(S.SectionHistory,
             Row(S.MaxItems, S.MaxItemsNote, max),
-            Stacked(S.Retention, null, retention))));
+            Stacked(S.Retention, null, retention),
+            Row(S.ArchiveTitle, S.ArchiveNote, archiveOn),
+            Stacked(S.ArchiveAfterTitle, S.ArchiveAfterNote, archiveDays))));
         right.Children.Add(Spaced(Card(S.SectionBudget,
             Stacked(S.UsageTitle, S.UsageNote, usageLine),
             Row(S.BudgetTextItemTitle, S.BudgetTextItemNote, bTextItem),

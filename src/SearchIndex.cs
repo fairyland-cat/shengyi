@@ -79,7 +79,11 @@ sealed class SearchIndex
 
     // Full rebuild, used after load and after a bulk re-tag. Only the newest HotCount cards are
     // indexed here; older cards go to unindexed and are promoted by background shards.
-    public void Reset(IReadOnlyList<ClipItem> items)
+    public void Reset(IReadOnlyList<ClipItem> items) => Reset(items, items.Count);
+
+    /// <summary>0.17.0 · syncLimit caps the head eligible for synchronous indexing, so archived
+    /// cards appended after the hot list always stay on the on-demand fallback path.</summary>
+    public void Reset(IReadOnlyList<ClipItem> items, int syncLimit)
     {
         lock (gate)
         {
@@ -91,10 +95,22 @@ sealed class SearchIndex
             building.Clear();
             postings = new Dictionary<string, List<ClipItem>>(StringComparer.Ordinal);
             // Items[0] is the newest card (Add inserts at 0), so the head is the hot window.
-            int hot = Math.Min(items.Count, hotCount);
+            int hot = Math.Min(Math.Min(items.Count, Math.Max(0, syncLimit)), hotCount);
             for (int i = 0; i < hot; i++) Insert(items[i], BuildNorm(items[i]));
             for (int i = hot; i < items.Count; i++) unindexed.Add(items[i]);
             built = true;
+        }
+    }
+
+    /// <summary>Promote a card from the fallback set (e.g. an archived card recalled by a search
+    /// hit) into postings without leaving a duplicate in unindexed/building.</summary>
+    public void Promote(ClipItem item)
+    {
+        lock (gate)
+        {
+            unindexed.Remove(item);
+            building.Remove(item);
+            if (!byItem.ContainsKey(item)) Insert(item, BuildNorm(item));
         }
     }
 
