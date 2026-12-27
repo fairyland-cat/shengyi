@@ -365,6 +365,10 @@ sealed class SettingsWindow : ChromeWindow
         fuzzy.Changed += () => Result.FuzzySearch = fuzzy.IsOn;
         var tagging = new Toggle(Result.SmartTagging);
         tagging.Changed += () => Result.SmartTagging = tagging.IsOn;
+        var keywords = new Toggle(Result.ShowKeywords);
+        keywords.Changed += () => Result.ShowKeywords = keywords.IsOn;
+        var keywordCount = Fields.NumberStepper(Math.Clamp(Result.KeywordCount, 1, Keywords.MaxCount),
+            1, Keywords.MaxCount, v => Result.KeywordCount = v, S.KeywordsUnit);
         var startup = new Toggle(startWithWindows);
         startup.Changed += () => StartWithWindows = startup.IsOn;
         // 0.14.0 · journalled storage + incremental index make five figures practical; an
@@ -669,7 +673,9 @@ sealed class SettingsWindow : ChromeWindow
         right.Children.Add(Card(S.SectionSearch,
             Row(S.RecordSourceTitle, S.RecordSourceNote, recordSource),
             Row(S.FuzzyTitle, S.FuzzyNote, fuzzy),
-            Row(S.SmartTagsTitle, S.SmartTagsNote, tagging)));
+            Row(S.SmartTagsTitle, S.SmartTagsNote, tagging),
+            Row(S.KeywordsTitle, S.KeywordsNote, keywords),
+            Row(S.KeywordsCount, null, keywordCount)));
         right.Children.Add(Spaced(Card(S.SectionRanking,
             Row(S.FreqThresholdTitle, S.FreqThresholdNote, freqThreshold),
             Row(S.FreqWindowTitle, S.FreqWindowNote, freqWindow))));

@@ -213,6 +213,29 @@ sealed class Actions
         }
     }
 
+    /// <summary>0.18.0 · copy a single key term from a card without recording it as a new clip.</summary>
+    public bool CopyText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        var data = new Forms.DataObject();
+        data.SetData(ClipboardWatcher.SelfFormat, new MemoryStream(new byte[] { 1 }));
+        data.SetText(text, Forms.TextDataFormat.UnicodeText);
+        try
+        {
+            Forms.Clipboard.SetDataObject(data, true, 10, 50);
+            Diag.Info("clipboard.copy", "keyword set", ("chars", text.Length), ("ok", 1));
+            return true;
+        }
+        catch (ExternalException e)
+        {
+            Diag.Warn("clipboard.copy", "keyword SetDataObject failed",
+                ("chars", text.Length), ("error", e.GetType().Name),
+                ("hint", "CLIPBRD_E_CANT_OPEN: clipboard held by another app"));
+            Notify?.Invoke(S.CopyFailed);
+            return false;
+        }
+    }
+
     // WebP (and any format System.Drawing cannot decode) → PNG via WIC, so the universal
     // clipboard flavours exist even for formats GDI+ cannot read. Returns PNG bytes, or null.
     static byte[]? TranscodeToPng(byte[] bytes)

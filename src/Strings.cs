@@ -297,6 +297,14 @@ static class S
     public static string SmartTagsTitle => T("Smart tags", "智能标签");
     public static string SmartTagsNote => T("Spot phone numbers, emails, waybills, ID/card numbers, addresses, dates, amounts and order numbers with local rules. Nothing is uploaded.",
                                             "用本地规则识别手机号、邮箱、快递单、身份证、银行卡、地址、日期、金额和订单号；不联网、不上传任何内容。");
+    // 0.18.0 · key terms on text cards
+    public static string KeywordsTitle => T("Key terms", "核心分词");
+    public static string KeywordsNote => T("Show the main words at the bottom of text, code, link and note cards. Click a word to copy it alone. Computed locally on demand.",
+                                           "在文字、代码、链接与便签卡片底部展示核心分词；点击可单独复制该词。纯本地按需计算，不写入历史文件。");
+    public static string KeywordsCount => T("Terms per card", "每卡词数");
+    public static string KeywordsUnit => T("words", "个");
+    public static string KeywordsTip => T("Key terms: {0}", "核心分词：{0}");
+    public static string KeywordCopied => T("Copied term", "已复制分词");
     public static string QuickLookFrom => T("From {0}", "来自 {0}");
     public static string QuickLookTags => T("Tags {0}", "标签 {0}");
 

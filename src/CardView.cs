@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -132,6 +133,14 @@ sealed class CardView : Grid
                 tipText.Text += "  ·  " + string.Format(S.SourceTip, Item.SourceApp);
             if (Item.Tags is { Count: > 0 } tags)
                 tipText.Text += "  ·  " + string.Format(S.TagsTip, string.Join("、", tags.Select(SmartTags.Name)));
+            // 0.18.0 · the char/line counter moved out of the card footer to make room for chips.
+            if (Item.Kind == ClipKind.Code)
+                tipText.Text += "  ·  " + string.Format(S.Lines, (Item.Text ?? "").Replace("\r\n", "\n").Split('\n').Length);
+            else if (Item.Kind is ClipKind.Text or ClipKind.Link or ClipKind.Sticky)
+                tipText.Text += "  ·  " + string.Format(S.Chars, (Item.Text ?? "").Length);
+            var kws = KeywordsAll(Item);
+            if (kws.Count > 0)
+                tipText.Text += Environment.NewLine + string.Format(S.KeywordsTip, string.Join("、", kws));
         };
         ToolTipService.SetToolTip(frame, tip);
 
@@ -473,6 +482,72 @@ sealed class CardView : Grid
         rotate.Angle = Angle;
     }
 
+    // ---- 0.18.0 · key terms -------------------------------------------------
+    // Derived once per ClipItem, cached in memory only, never written to clips.json.
+    static List<string> KeywordsAll(ClipItem item)
+    {
+        if (item.KeywordsCache is { } hit) return hit;
+        var words = Keywords.Extract(KeywordSource(item), Keywords.MaxCount);
+        item.KeywordsCache = words;
+        return words;
+    }
+
+    static List<string> KeywordsOf(ClipItem item)
+    {
+        if (!Theme.ShowKeywords) return new List<string>();
+        var all = KeywordsAll(item);
+        return all.Count <= Theme.KeywordCount ? all : all.GetRange(0, Theme.KeywordCount);
+    }
+
+    // A URL is masked as a single entity by Keywords.Extract, so for link cards expose the
+    // readable domain label and decoded path words instead of the raw address.
+    static string KeywordSource(ClipItem item)
+    {
+        if (item.Kind != ClipKind.Link) return item.Text ?? "";
+        string url = item.Text ?? "";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return url.Replace('/', ' ');
+        string host = u.Host.StartsWith("www.") ? u.Host[4..] : u.Host;
+        string domain = host.Split('.')[0];
+        string path = System.Net.WebUtility.UrlDecode(u.AbsolutePath + " " + u.Query)
+            .Replace('/', ' ').Replace('-', ' ').Replace('_', ' ').Replace('+', ' ');
+        return domain + " " + Regex.Replace(path, @"[^\u3400-\u9fffA-Za-z0-9]+", " ");
+    }
+
+    WrapPanel? BuildKeywordRow(ClipItem item, Color ink, Color dim)
+    {
+        var words = KeywordsOf(item);
+        if (words.Count == 0) return null;
+        var row = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (string word in words)
+        {
+            var chip = new Border
+            {
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(4, 1, 4, 1),
+                Margin = new Thickness(0, 0, 2, 1),
+                Background = Theme.B(Theme.WithAlpha(ink, 0x1C)),
+                BorderBrush = Theme.B(Theme.WithAlpha(dim, 0x55)),
+                BorderThickness = new Thickness(0.5),
+                Cursor = Cursors.Hand,
+                Child = new TextBlock
+                {
+                    Text = word, FontSize = 9.5, Foreground = Theme.B(ink),
+                    TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 48,
+                },
+            };
+            // Swallow the press so the card's drag / hold / take gestures never fire,
+            // then copy just this word to the clipboard with the SelfFormat guard.
+            chip.MouseLeftButtonDown += (_, e) => e.Handled = true;
+            chip.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                if (actions != null && actions.CopyText(word)) Flash(S.KeywordCopied);
+            };
+            row.Children.Add(chip);
+        }
+        return row;
+    }
+
     // Styles the frame for the item's kind and returns what goes inside it.
     UIElement Dress(ClipItem item)
     {
@@ -529,7 +604,8 @@ sealed class CardView : Grid
                 foreach (var c in new[] { Color.FromRgb(0xF8, 0x71, 0x71), Color.FromRgb(0xFB, 0xBF, 0x24), Color.FromRgb(0x34, 0xD3, 0x99) })
                     dots.Children.Add(new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(c), Margin = new Thickness(0, 0, 4, 0) });
                 var code = Note(preview, string.Format(S.Lines, lines.Length), Theme.B(ink), Theme.B(dim),
-                    wrap: false, mono: true, rich: false, header: dots);
+                    wrap: false, mono: true, rich: false, header: dots,
+                    keywords: BuildKeywordRow(item, ink, dim));
                 CaptureBody(code, preview);
                 return code;
             }
@@ -566,11 +642,18 @@ sealed class CardView : Grid
                 });
                 var stack = new StackPanel();
                 stack.Children.Add(head);
+                var linkChips = BuildKeywordRow(item, ink, dim);
                 stack.Children.Add(new TextBlock
                 {
-                    Text = rest, FontSize = 11, Margin = new Thickness(0, 5, 0, 0), MaxHeight = 30,
+                    Text = rest, FontSize = 11, Margin = new Thickness(0, 5, 0, 0),
+                    MaxHeight = linkChips == null ? 30 : 15,
                     TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Theme.B(dim),
                 });
+                if (linkChips != null)
+                {
+                    linkChips.Margin = new Thickness(0, 3, 0, 0);
+                    stack.Children.Add(linkChips);
+                }
                 return stack;
             }
             case ClipKind.Color:
@@ -668,6 +751,12 @@ sealed class CardView : Grid
                 var dock = new DockPanel();
                 DockPanel.SetDock(head, Dock.Top);
                 dock.Children.Add(head);
+                if (BuildKeywordRow(item, nInk, nDim) is { } noteChips)
+                {
+                    noteChips.Margin = new Thickness(0, 4, 0, 0);
+                    DockPanel.SetDock(noteChips, Dock.Bottom);
+                    dock.Children.Add(noteChips);
+                }
                 var noteBody = new TextBlock
                 {
                     Text = text.Length == 0 ? S.StickyEmpty : text,
@@ -699,14 +788,15 @@ sealed class CardView : Grid
                 var text = (item.Text ?? "").Trim().Replace("\r\n", "\n").Replace('\t', ' ');
                 if (text.Length > 300) text = text[..300];
                 var paper = Note(text, string.Format(S.Chars, (item.Text ?? "").Length), Theme.B(ink), Theme.B(dim),
-                    wrap: true, mono: false, rich: item.IsRich, header: null);
+                    wrap: true, mono: false, rich: item.IsRich, header: null,
+                    keywords: BuildKeywordRow(item, ink, dim));
                 CaptureBody(paper, text);
                 return paper;
             }
         }
     }
 
-    static UIElement Note(string text, string footer, Brush fg, Brush dim, bool wrap, bool mono, bool rich, UIElement? header)
+    static UIElement Note(string text, string footer, Brush fg, Brush dim, bool wrap, bool mono, bool rich, UIElement? header, WrapPanel? keywords = null)
     {
         var dock = new DockPanel();
         if (header != null)
@@ -727,7 +817,10 @@ sealed class CardView : Grid
             DockPanel.SetDock(tag, Dock.Left);
             foot.Children.Add(tag);
         }
-        foot.Children.Add(new TextBlock { Text = footer, FontSize = 10, Foreground = dim, HorizontalAlignment = HorizontalAlignment.Right });
+        if (keywords != null)
+            foot.Children.Add(keywords); // char/line count moved to the tooltip
+        else
+            foot.Children.Add(new TextBlock { Text = footer, FontSize = 10, Foreground = dim, HorizontalAlignment = HorizontalAlignment.Right });
         DockPanel.SetDock(foot, Dock.Bottom);
         dock.Children.Add(foot);
         var body = new TextBlock

@@ -38,6 +38,9 @@ sealed class Settings
     public bool RecordSourceApp { get; set; } = true;  // also stores the clipboard format list
     public bool FuzzySearch { get; set; } = true;      // subsequence fallback when nothing matches
     public bool SmartTagging { get; set; } = true;     // local regex entity tags; nothing leaves the machine
+    // 0.18.0 · key terms on the bottom of text cards; derived on demand, never stored in clips.json.
+    public bool ShowKeywords { get; set; } = true;
+    public int KeywordCount { get; set; } = 3;         // 1..Keywords.MaxCount
 
     // P2 · paste modes. Both global shortcuts are OFF by default: an unrequested Ctrl+3 or
     // Ctrl+Alt+Shift+V would otherwise hijack another application's shortcut.

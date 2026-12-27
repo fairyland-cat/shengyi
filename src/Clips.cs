@@ -69,6 +69,8 @@ sealed partial class ClipItem
     [JsonIgnore] public string? ImagePath => Image == null ? null : Path.Combine(ClipStore.ImageDir, Image);
     [JsonIgnore] public long LastUsedMs => UseTimes is { Count: > 0 } t ? t[^1] : 0;
     [JsonIgnore] public int RecentUses => CountUses(Theme.FreqWindowMinutes);
+    // 0.18.0 · derived key terms, cached in memory only; never written to clips.json or journal.
+    [JsonIgnore] public List<string>? KeywordsCache;
 
     // 0.8.0: the argument is minutes. All arithmetic lives in FreqWindow so it can be
     // verified without WPF; the 90-day retention of UseTimes caps the usable range.
@@ -530,6 +532,7 @@ sealed class ClipStore : IDisposable
         item.Text = text;
         item.NoteColor = color;
         item.Html = item.Rtf = null;
+        item.KeywordsCache = null;
         Retag(item);
         Version++;                 // the note's words and tags are indexed
         Index.Update(item);
@@ -576,6 +579,7 @@ sealed class ClipStore : IDisposable
         long before = TextSizeOf(item);
         item.Text = text;
         item.Html = item.Rtf = null;
+        item.KeywordsCache = null;
         item.Kind = Classify.Text(text);
         string oldHash = item.Hash;
         item.Hash = Classify.HashText(text);

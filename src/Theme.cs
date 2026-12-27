@@ -69,6 +69,8 @@ static class Theme
     // Apply() always raises Changed, so saving settings re-sorts the cards immediately.
     public static int FreqThreshold => Math.Clamp(snapshot.FreqThreshold, 0, 20);
     public static int FreqWindowMinutes => FreqWindow.Clamp(snapshot.FreqWindowMinutes);
+    public static bool ShowKeywords => snapshot.ShowKeywords;
+    public static int KeywordCount => Math.Clamp(snapshot.KeywordCount, 1, Keywords.MaxCount);
 
     // ---- 0.7.0 · content-tinted cards ---------------------------------------
     // The tint scheme lives in Settings but every card / line reads it through Theme, so
