@@ -95,7 +95,7 @@ class ChromeWindow : Window
     public static Grid Row(string title, string? note, UIElement control)
     {
         var g = new Grid { Margin = new Thickness(0, 9, 0, 9) };
-        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.ColumnDefinitions.Add(new ColumnDefinition { MinWidth = 120 });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
         left.Children.Add(Theme.Text(title, 13, Theme.Ink));
@@ -333,8 +333,9 @@ sealed class Swatches : StackPanel
 // Live miniature of the line: rope sag, card size and all colours react to the settings draft.
 sealed class AppearancePreview : Border
 {
-    readonly Canvas canvas = new();
-    readonly Path rope = new() { StrokeThickness = 1.8, IsHitTestVisible = false };
+    readonly Canvas canvas = new(), foliage = new() { IsHitTestVisible = false };
+    readonly Path rope = new() { StrokeThickness = 2.2, IsHitTestVisible = false };
+    readonly Path ropeHi = new() { StrokeThickness = 0.7, StrokeDashArray = new DoubleCollection { 2, 4 }, IsHitTestVisible = false };
     readonly Border[] cards = new Border[3];
     readonly Border[] pegs = new Border[3];
     Settings? last;
@@ -352,6 +353,8 @@ sealed class AppearancePreview : Border
             canvas.Children.Add(pegs[i]);
             canvas.Children.Add(cards[i]);
         }
+        canvas.Children.Add(foliage);
+        canvas.Children.Add(ropeHi);
         canvas.Children.Add(rope);
         Child = canvas;
         SizeChanged += (_, _) => { if (last != null) Update(last); };
@@ -371,12 +374,32 @@ sealed class AppearancePreview : Border
         var fig = new PathFigure { StartPoint = new Point(0, lineTop) };
         fig.Segments.Add(new QuadraticBezierSegment(new Point(W / 2, lineTop + 2 * sag), new Point(W, lineTop), true));
         rope.Data = new PathGeometry(new[] { fig });
-        string lineStyle = LineStyles.Normalize(s.LineStyle);
-        rope.StrokeThickness = LineStyles.Thickness(lineStyle) * 0.8;
-        rope.StrokeDashArray = LineStyles.IsDashed(lineStyle) ? new DoubleCollection { 4, 3 } : null;
+        ropeHi.Data = rope.Data;
+        bool linen = Ornaments.Normalize(s.Ornament) == Ornaments.Linen;
+        ropeHi.Visibility = Visibility.Visible;
+        rope.StrokeThickness = Ornaments.RopeThickness(s.Ornament) * 0.75;
+        ropeHi.Stroke = Theme.B(linen ? p.RibbonHi : Theme.Mix(p.Vine, Colors.White, 0.45));
+        ropeHi.StrokeThickness = linen ? 2.6 : 0.7;
+        ropeHi.StrokeDashArray = linen ? new DoubleCollection { 2, 2 } : new DoubleCollection { 3, 6 };
+        foliage.Children.Clear();
+        if (!linen)
+        {
+            for (int x = 26, i = 0; x < W - 20; x += 46, i++)
+            {
+                double y = lineTop + 4 * sag * ((double)x / W) * (1 - (double)x / W);
+                var leaf = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse(i % 2 == 0 ? "M 0,0 Q 4,-6 10,-4 Q 6,2 0,0 Z" : "M 0,0 Q -4,6 -10,4 Q -6,-2 0,0 Z"),
+                    Fill = Theme.B(p.Leaf),
+                };
+                Canvas.SetLeft(leaf, x);
+                Canvas.SetTop(leaf, y);
+                foliage.Children.Add(leaf);
+            }
+        }
 
         var scheme = CardTints.Find(s.CardTintScheme);
-        var ropeRgb = scheme?.Rope ?? Theme.RgbOf(p.Rope);
+        var ropeRgb = scheme?.Rope ?? Theme.RgbOf(linen ? p.Ribbon : p.Vine);
         rope.Stroke = Theme.B(Theme.Wpf(ropeRgb));
 
         const double margin = 20;
@@ -416,16 +439,37 @@ sealed class AppearancePreview : Border
             Canvas.SetLeft(card, x);
             Canvas.SetTop(card, y);
             var peg = pegs[i];
-            string pegStyle = PegStyles.Normalize(s.PegStyle);
-            var ps = PegStyles.Size(pegStyle);
-            peg.Width = ps.Width * 0.6;
-            peg.Height = ps.Height * 0.64;
-            peg.CornerRadius = new CornerRadius(pegStyle == PegStyles.Dot ? peg.Width / 2 : 2);
-            peg.Background = pegStyle == PegStyles.Metal
-                ? Theme.Vertical(Theme.Mix(p.PegA, Colors.White, 0.5), Theme.Mix(p.PegC, Colors.Black, 0.15))
-                : Theme.B(pegStyle == PegStyles.Dot ? Theme.Mix(p.PegB, p.Accent, 0.25) : p.PegB);
+            if (linen)
+            {
+                peg.Width = 8;
+                peg.Height = 16;
+                peg.CornerRadius = new CornerRadius(4, 4, 2, 2);
+                peg.Background = Theme.Vertical(Theme.Mix(p.ClaspA, Colors.White, 0.25), p.ClaspB);
+                peg.BorderBrush = Theme.B(p.ClaspShade);
+                peg.BorderThickness = new Thickness(0.6);
+                peg.Child = null;
+                Canvas.SetTop(peg, y - 10);
+            }
+            else
+            {
+                peg.Width = 18;
+                peg.Height = 14;
+                peg.CornerRadius = new CornerRadius(0);
+                peg.Background = Brushes.Transparent;
+                peg.BorderBrush = null;
+                peg.BorderThickness = new Thickness(0);
+                peg.Child = new Grid
+                {
+                    Children =
+                    {
+                        new System.Windows.Shapes.Ellipse { Width = 8, Height = 7, Fill = Theme.B(p.WingA), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(1, 2, 0, 0) },
+                        new System.Windows.Shapes.Ellipse { Width = 8, Height = 7, Fill = Theme.B(p.WingA), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 2, 1, 0) },
+                        new Border { Width = 1.6, Height = 9, CornerRadius = new CornerRadius(1), Background = Theme.B(p.WingLine), VerticalAlignment = VerticalAlignment.Center },
+                    },
+                };
+                Canvas.SetTop(peg, y - 16);
+            }
             Canvas.SetLeft(peg, x + w / 2 - peg.Width / 2);
-            Canvas.SetTop(peg, y - 7);
         }
 
         if (scheme != null && s.RopeGradient)

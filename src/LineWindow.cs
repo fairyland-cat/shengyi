@@ -22,7 +22,7 @@ enum Filter { All, Text, Images, Links, Files, Pinned, Sticky, Tags }
 // Rope sag, card size and all colours come from the live Theme.
 sealed class LineWindow : Window
 {
-    const double LineTop = 7, CardTop = 1, Gap = 18, PinGap = 40, SideMargin = 48, Fade = 36;
+    const double LineTop = 7, CardTop = 1, Gap = 20, PinGap = 44, SideMargin = 48, Fade = 36;
     const int FilterCount = 8;
     const double FilterTopGap = 40;
     static double Sag => Theme.RopeSag;
@@ -51,7 +51,9 @@ sealed class LineWindow : Window
     readonly Func<Settings> settings;
     readonly Canvas shelf = new(), viewport = new(), strip = new();
     readonly TranslateTransform slide = new(), scroll = new();
-    readonly Path rope;
+    readonly Path rope, ropeHi, ropeShade;
+    readonly Canvas foliage = new() { IsHitTestVisible = false };
+    readonly Ellipse endKnotL, endKnotR;
     // Reused brush + stop pool: scrolling only mutates offsets/colours, never allocates.
     readonly LinearGradientBrush ropePaint = new() { MappingMode = BrushMappingMode.Absolute };
     // 0.11.0 · the fade mask was rebuilt (brush + 4 stops) every frame; pool both and mutate.
@@ -116,12 +118,24 @@ sealed class LineWindow : Window
         Height = PanelHeight;
         slide.Y = -Height;
 
+        ropeShade = new Path
+        {
+            StrokeThickness = 6,
+            IsHitTestVisible = false,
+            Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 2, Direction = 270, Opacity = 0.16 },
+        };
         rope = new Path
         {
-            StrokeThickness = 1.8,
+            StrokeThickness = Ornaments.RopeThickness(Theme.Ornament),
             IsHitTestVisible = false,
-            Effect = new DropShadowEffect { BlurRadius = 3, ShadowDepth = 1, Direction = 270, Opacity = 0.4 },
         };
+        ropeHi = new Path
+        {
+            StrokeThickness = 1,
+            IsHitTestVisible = false,
+        };
+        endKnotL = new Ellipse { IsHitTestVisible = false };
+        endKnotR = new Ellipse { IsHitTestVisible = false };
         ApplyRopeStyle();
         hint = new Border
         {
@@ -286,7 +300,12 @@ sealed class LineWindow : Window
 
         strip.RenderTransform = scroll;
         viewport.Children.Add(strip);
+        shelf.Children.Add(ropeShade);
         shelf.Children.Add(rope);
+        shelf.Children.Add(ropeHi);
+        shelf.Children.Add(foliage);
+        shelf.Children.Add(endKnotL);
+        shelf.Children.Add(endKnotR);
         shelf.Children.Add(viewport);
         shelf.Children.Add(hint);
         shelf.Children.Add(bar);
@@ -479,17 +498,42 @@ sealed class LineWindow : Window
         if (!IsOut) slide.Y = -Height;
     }
 
-    // 0.14.0 · style changes the stroke only. The Bezier, Sag and every card coordinate stay
-    // untouched so switching from hemp to dashed can never shift a card or its hit area.
+    // 0.20.0 · the horizontal element is either a delicate botanical vine or a woven linen
+    // ribbon. Both follow the same Bezier so RopeY() and card positions stay authoritative.
     void ApplyRopeStyle()
     {
-        rope.StrokeThickness = LineStyles.Thickness(Theme.LineStyle);
-        if (LineStyles.IsDashed(Theme.LineStyle))
+        var p = Theme.P;
+        bool linen = Theme.Ornament == Ornaments.Linen;
+        rope.StrokeThickness = Ornaments.RopeThickness(Theme.Ornament);
+        rope.StrokeDashArray = null;
+        ropeShade.Visibility = linen ? Visibility.Visible : Visibility.Collapsed;
+        ropeHi.Visibility = Visibility.Visible;
+        ropeHi.Stroke = Theme.B(linen ? p.RibbonHi : Theme.Mix(p.Vine, Colors.White, 0.45));
+        if (linen)
         {
-            if (rope.StrokeDashArray == null || rope.StrokeDashArray.Count == 0)
-                rope.StrokeDashArray = new DoubleCollection { 6, 4 };
+            ropeShade.Stroke = Theme.B(p.RibbonShade);
+            ropeShade.StrokeThickness = 6.4;
+            ropeShade.StrokeDashArray = new DoubleCollection { 2, 6 };
+            ropeShade.StrokeDashOffset = 4;
+            ropeHi.StrokeThickness = 4.4;
+            ropeHi.StrokeDashArray = new DoubleCollection { 3, 3 };
+            endKnotL.Width = endKnotR.Width = 9;
+            endKnotL.Height = endKnotR.Height = 9;
+            endKnotL.Fill = endKnotR.Fill = Theme.B(p.ClaspA);
+            endKnotL.Stroke = endKnotR.Stroke = Theme.B(p.ClaspShade);
+            endKnotL.StrokeThickness = endKnotR.StrokeThickness = 1.2;
         }
-        else rope.StrokeDashArray = null;
+        else
+        {
+            ropeHi.StrokeThickness = 0.8;
+            ropeHi.StrokeDashArray = new DoubleCollection { 5, 9 };
+            endKnotL.Width = endKnotR.Width = 6;
+            endKnotL.Height = endKnotR.Height = 6;
+            endKnotL.Fill = endKnotR.Fill = Theme.B(p.Leaf);
+            endKnotL.Stroke = endKnotR.Stroke = null;
+            endKnotL.StrokeThickness = endKnotR.StrokeThickness = 0;
+        }
+        if (!gradientActive) rope.Stroke = Theme.B(linen ? p.Ribbon : p.Vine);
     }
 
     void UpdateChrome()
@@ -519,10 +563,11 @@ sealed class LineWindow : Window
     void UpdateRopeGradient(bool force = false)
     {
         double W = ActualWidth;
-        if (W <= 0) { rope.Stroke = Theme.B(Theme.P.Rope); return; }
+        Color baseColor = Theme.Ornament == Ornaments.Linen ? Theme.P.Ribbon : Theme.P.Vine;
+        if (W <= 0) { rope.Stroke = Theme.B(baseColor); return; }
         if (!Theme.RopeGradientOn)
         {
-            rope.Stroke = Theme.B(Theme.P.Rope);
+            rope.Stroke = Theme.B(baseColor);
             gradientActive = false;
             lastGradientOffset = double.NaN;
             return;
@@ -671,6 +716,56 @@ sealed class LineWindow : Window
         return 4 * Sag * t * (1 - t);
     }
 
+    // Leaves and tiny five-petal blossoms along the vine. Rebuilt on relayout only (resize,
+    // sag or theme change), never on scroll frames; ~60 vector elements at 1920px.
+    void BuildFoliage(double W)
+    {
+        foliage.Children.Clear();
+        if (Theme.Ornament != Ornaments.Botanical || W <= 0) return;
+        var p = Theme.P;
+        var leaf = Theme.B(p.Leaf);
+        var bloom = Theme.B(p.Bloom);
+        var core = Theme.B(p.ClaspA);
+        const string up = "M 0,0 Q 7,-10 17,-6 Q 11,3 0,0 Z";
+        const string down = "M 0,0 Q -7,10 -17,6 Q -11,-3 0,0 Z";
+        for (int x = 44, i = 0; x < W - 30; x += 78, i++)
+        {
+            double y = LineTop + RopeY(x);
+            bool top = i % 2 == 0;
+            foliage.Children.Add(new Path
+            {
+                Data = Geometry.Parse(top ? up : down),
+                Fill = leaf,
+                RenderTransform = new RotateTransform(top ? -8 : 8),
+                RenderTransformOrigin = new Point(0, 0),
+                IsHitTestVisible = false,
+            });
+            var item = foliage.Children[^1];
+            Canvas.SetLeft(item, x);
+            Canvas.SetTop(item, y);
+
+            if (i % 4 == 1 && x > 110 && x < W - 110)
+            {
+                var flower = new Canvas { Width = 14, Height = 14, IsHitTestVisible = false };
+                for (int k = 0; k < 5; k++)
+                {
+                    double a = k * 2 * Math.PI / 5 - Math.PI / 2;
+                    var petal = new Ellipse { Width = 4.6, Height = 5.8, Fill = bloom };
+                    Canvas.SetLeft(petal, 7 + 3.6 * Math.Cos(a) - 2.3);
+                    Canvas.SetTop(petal, 7 + 3.6 * Math.Sin(a) - 2.9);
+                    flower.Children.Add(petal);
+                }
+                var dot = new Ellipse { Width = 3, Height = 3, Fill = core };
+                Canvas.SetLeft(dot, 5.5);
+                Canvas.SetTop(dot, 5.5);
+                flower.Children.Add(dot);
+                Canvas.SetLeft(flower, x - 7);
+                Canvas.SetTop(flower, y + 3);
+                foliage.Children.Add(flower);
+            }
+        }
+    }
+
     void PlaceCards()
     {
         for (int i = 0; i < order.Count; i++)
@@ -689,6 +784,14 @@ sealed class LineWindow : Window
         var fig = new PathFigure { StartPoint = new Point(0, LineTop) };
         fig.Segments.Add(new QuadraticBezierSegment(new Point(W / 2, LineTop + 2 * Sag), new Point(W, LineTop), true));
         rope.Data = new PathGeometry(new[] { fig });
+        ropeHi.Data = rope.Data;
+        ropeShade.Data = rope.Data;
+        double knot = Theme.Ornament == Ornaments.Linen ? 4.5 : 3;
+        Canvas.SetLeft(endKnotL, -knot);
+        Canvas.SetTop(endKnotL, LineTop - knot);
+        Canvas.SetLeft(endKnotR, W - knot);
+        Canvas.SetTop(endKnotR, LineTop - knot);
+        BuildFoliage(W);
         viewport.Width = W;
         viewport.Height = Height;
 

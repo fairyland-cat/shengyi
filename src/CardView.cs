@@ -20,10 +20,10 @@ namespace Shengyi;
 // treating it as a plain box of SizeOf(item).
 sealed class CardView : Grid
 {
-    public const double PegDrop = 10; // card top sits this far below the peg top
-    const double ImageHeight = 92, Radius = 10;
-    public const double TallestCard = 112; // sticky notes are the tallest card
-    public const double WidestCard = 210;  // widest image card; used for conservative visible-slice search
+    public readonly double PegDrop = Ornaments.PegDrop(Theme.Ornament); // card top below ornament top
+    const double ImageHeight = 112, Radius = 12;
+    public const double TallestCard = 132; // sticky notes are the tallest card
+    public const double WidestCard = 242;  // widest image card; used for conservative visible-slice search
 
     public ClipItem Item { get; }
     public double Angle, Velocity; // degrees, degrees per second
@@ -34,7 +34,7 @@ sealed class CardView : Grid
     readonly TextBlock numberText = new() { FontSize = 10.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     readonly ScaleTransform scale = new();
     readonly RotateTransform rotate = new();
-    readonly DropShadowEffect shadow = new() { BlurRadius = 16, ShadowDepth = 4, Direction = 270, Opacity = 0.26 };
+    readonly DropShadowEffect shadow = new() { BlurRadius = 14, ShadowDepth = 3, Direction = 270, Opacity = 0.20 };
     readonly DispatcherTimer holdTimer = new() { Interval = TimeSpan.FromMilliseconds(550) };
     static readonly SolidColorBrush HighlightBrush = MakeHighlightBrush();
     TextBlock? bodyText;
@@ -52,15 +52,16 @@ sealed class CardView : Grid
     }
 
     // Unscaled card size; only the line's layout uses the scaled SizeOf below.
+    // 0.19.0 · larger, more legible bases (fixed per kind; still scaled by CardSizePercent).
     public static Size BaseSizeOf(ClipItem item) => item.Kind switch
     {
-        ClipKind.Image => new Size(Math.Clamp(ImageHeight * Aspect(item), 64, 200) + 10, ImageHeight + 10),
-        ClipKind.Text => new Size(150, 104),
-        ClipKind.Code => new Size(184, 104),
-        ClipKind.Link => new Size(180, 76),
-        ClipKind.Color => new Size(88, 94),
-        ClipKind.Sticky => new Size(158, 112),
-        _ => new Size(170, 62),
+        ClipKind.Image => new Size(Math.Clamp(ImageHeight * Aspect(item), 76, 232) + 10, ImageHeight + 10),
+        ClipKind.Text => new Size(196, 126),
+        ClipKind.Code => new Size(224, 126),
+        ClipKind.Link => new Size(212, 108),
+        ClipKind.Color => new Size(104, 108),
+        ClipKind.Sticky => new Size(184, 132),
+        _ => new Size(196, 78),
     };
 
     // Size in line coordinates, including the current card-size setting.
@@ -71,7 +72,7 @@ sealed class CardView : Grid
         return new Size(s.Width * k, s.Height * k);
     }
 
-    public static double PegDropScaled => PegDrop * Theme.CardScale;
+    public static double PegDropScaled => Ornaments.PegDrop(Theme.Ornament) * Theme.CardScale;
 
     static double Aspect(ClipItem i) => i.Width > 0 && i.Height > 0 ? (double)i.Width / i.Height : 1.6;
 
@@ -80,7 +81,6 @@ sealed class CardView : Grid
         Item = item;
         this.actions = actions;
         var p = Theme.P;
-        bool sticky = item.IsSticky;
         var size = BaseSizeOf(item);
         Width = size.Width;
         Height = PegDrop + size.Height;
@@ -133,6 +133,9 @@ sealed class CardView : Grid
                 tipText.Text += "  ·  " + string.Format(S.SourceTip, Item.SourceApp);
             if (Item.Tags is { Count: > 0 } tags)
                 tipText.Text += "  ·  " + string.Format(S.TagsTip, string.Join("、", tags.Select(SmartTags.Name)));
+            // The Aa badge was removed from the card face; keep the rich-text hint in the tooltip.
+            if (Item.IsRich)
+                tipText.Text += Environment.NewLine + S.RichTip;
             // 0.18.0 · the char/line counter moved out of the card footer to make room for chips.
             if (Item.Kind == ClipKind.Code)
                 tipText.Text += "  ·  " + string.Format(S.Lines, (Item.Text ?? "").Replace("\r\n", "\n").Split('\n').Length);
@@ -158,51 +161,19 @@ sealed class CardView : Grid
         var inner = new Grid();
         inner.Children.Add(Dress(item));
         inner.Children.Add(badge);
+        // 0.19.0 · 1px top rim highlight gives the paper/card a tangible edge in every theme.
+        inner.Children.Add(new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            BorderBrush = Theme.B(p.CardHi),
+            Margin = new Thickness(1, 0, 1, 0),
+            IsHitTestVisible = false,
+        });
         Round(inner, Math.Max(3, Radius - 1 - frame.Padding.Left));
         frame.Child = inner;
 
-        // 0.14.0 · peg style changes only the face drawn inside the same PegDrop slot. The
-        // pinned red / sticky round-pin distinction survives every style.
-        string pegStyle = Theme.PegStyle;
-        var pegSize = PegStyles.Size(pegStyle);
-        Brush pegFace = pegStyle == PegStyles.Dot
-            ? Theme.B(item.Pinned ? p.PegPinB : Theme.Mix(p.PegB, p.Accent, 0.25))
-            : item.Pinned
-                ? Horizontal(p.PegPinA, p.PegPinB, p.PegPinC)
-                : pegStyle == PegStyles.Metal
-                    ? Theme.Vertical(Theme.Mix(p.PegA, Colors.White, 0.5), Theme.Mix(p.PegC, Colors.Black, 0.15))
-                    : Horizontal(p.PegA, p.PegB, p.PegC);
-        var peg = new Border
-        {
-            Width = pegSize.Width,
-            Height = pegSize.Height,
-            CornerRadius = new CornerRadius(pegStyle == PegStyles.Dot ? pegSize.Width / 2 : 4),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Top,
-            Background = pegFace,
-            BorderBrush = B(0, 0, 0, 0x40),
-            BorderThickness = new Thickness(0.8),
-            IsHitTestVisible = false,
-            Child = pegStyle == PegStyles.Dot ? null : new Border // the spring
-            {
-                Width = 4,
-                Height = 4,
-                CornerRadius = new CornerRadius(2),
-                Background = B(0, 0, 0, 0x55),
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 2),
-            },
-        };
-        // A note is held by a round pin in its own paper colour instead of a clothes peg.
-        if (sticky)
-        {
-            peg.Width = 12;
-            peg.Height = 12;
-            peg.CornerRadius = new CornerRadius(6);
-            peg.Background = Theme.B(Theme.Mix(tintedBottom ?? Theme.NoteBase(item.NoteColor), Colors.Black, 0.32));
-            peg.Child = null;
-        }
+        // 0.20.0 · perched butterfly or brass petal clasp inside the PegDrop slot.
+        var peg = BuildOrnament(item, tintedBottom);
 
         // Ctrl+number keycap under the card in keyboard mode.
         number = new Border
@@ -453,9 +424,9 @@ sealed class CardView : Grid
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, a);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, a);
         bool lifted = selected || hover || checkedOn;
-        shadow.BlurRadius = lifted ? 24 : 16;
-        shadow.ShadowDepth = lifted ? 7 : 4;
-        shadow.Opacity = lifted ? 0.34 : 0.26;
+        shadow.BlurRadius = lifted ? 20 : 14;
+        shadow.ShadowDepth = lifted ? 5 : 3;
+        shadow.Opacity = lifted ? 0.28 : 0.20;
         Panel.SetZIndex(this, selected ? 20 : hover ? 10 : 0);
         number.Background = selected ? Theme.B(Theme.P.Accent) : Theme.B(Theme.P.Keycap);
         numberText.Foreground = selected ? Brushes.White : Theme.B(Theme.P.KeycapInk);
@@ -480,6 +451,164 @@ sealed class CardView : Grid
         Velocity += (-40 * Angle - 1.6 * Velocity) * dt;
         Angle += Velocity * dt;
         rotate.Angle = Angle;
+    }
+
+    // ---- 0.19.0 · tactile pegs ----------------------------------------------
+    // Three visual styles share the PegDrop slot so switching a style never moves a card.
+    UIElement BuildOrnament(ClipItem item, Color? tintedBottom)
+    {
+        var p = Theme.P;
+        return Theme.Ornament == Ornaments.Linen
+            ? BuildClasp(item, p)
+            : BuildButterfly(item, p, tintedBottom);
+    }
+
+    // 0.20.0 · botanical system: a thin filament from the vine to a butterfly (or a blossom
+    // for sticky notes) perched on the card's top edge. Pinned cards get the warm-coloured wings.
+    UIElement BuildButterfly(ClipItem item, ThemePalette p, Color? tintedBottom)
+    {
+        var g = new Grid
+        {
+            Width = 30, Height = PegDrop,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+        };
+        // Filament down from the vine to the butterfly.
+        g.Children.Add(new Border
+        {
+            Width = 0.8, Height = Math.Max(8, PegDrop - 24),
+            Background = Theme.B(p.Vine),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+        });
+        if (item.IsSticky)
+        {
+            var flower = new Canvas
+            {
+                Width = 16, Height = 16,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+            };
+            Color paper = tintedBottom ?? Theme.NoteBase(item.NoteColor);
+            var petalBrush = Theme.B(Theme.Mix(paper, Colors.White, 0.45));
+            for (int k = 0; k < 5; k++)
+            {
+                double a = k * 2 * Math.PI / 5 - Math.PI / 2;
+                var petal = new System.Windows.Shapes.Ellipse { Width = 5.2, Height = 6.4, Fill = petalBrush };
+                Canvas.SetLeft(petal, 8 + 4 * Math.Cos(a) - 2.6);
+                Canvas.SetTop(petal, 8 + 4 * Math.Sin(a) - 3.2);
+                flower.Children.Add(petal);
+            }
+            var core = new System.Windows.Shapes.Ellipse { Width = 3.6, Height = 3.6, Fill = Theme.B(p.ClaspA) };
+            Canvas.SetLeft(core, 6.2);
+            Canvas.SetTop(core, 6.2);
+            flower.Children.Add(core);
+            g.Children.Add(flower);
+            return g;
+        }
+
+        Color upper = item.Pinned ? p.ClaspPin : p.WingA;
+        Color lower = item.Pinned ? Theme.Mix(p.ClaspPin, Colors.White, 0.45) : p.WingB;
+        var wing = new Canvas
+        {
+            Width = 30, Height = 24,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+        };
+        var line = Theme.B(p.WingLine);
+        void Add(Geometry geo, Color fill, double thickness = 0.55)
+        {
+            wing.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = geo, Fill = Theme.B(fill), Stroke = line, StrokeThickness = thickness,
+            });
+        }
+        Add(Geometry.Parse("M 15,12 C 11,2 3,1 1,6 C 0,10 7,13 15,12 Z"), upper);
+        Add(Geometry.Parse("M 15,12 C 19,2 27,1 29,6 C 30,10 23,13 15,12 Z"), upper);
+        Add(Geometry.Parse("M 15,12 C 9,13 3,17 6,22 C 10,23 14,18 15,12 Z"), lower);
+        Add(Geometry.Parse("M 15,12 C 21,13 27,17 24,22 C 20,23 16,18 15,12 Z"), lower);
+        // Delicate vein lines and ivory wing specks.
+        wing.Children.Add(new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse("M 15,12 L 4,6 M 15,12 L 26,6 M 15,12 L 8,20 M 15,12 L 22,20"),
+            Stroke = line, StrokeThickness = 0.4, Opacity = 0.55,
+        });
+        foreach (double x in new[] { 5.5, 24.5 })
+        {
+            var spot = new System.Windows.Shapes.Ellipse { Width = 2.2, Height = 2.2, Fill = Theme.B(p.Bloom) };
+            Canvas.SetLeft(spot, x);
+            Canvas.SetTop(spot, 6.5);
+            wing.Children.Add(spot);
+        }
+        wing.Children.Add(new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse("M 14.5,8 Q 12,3 9,1 M 15.5,8 Q 18,3 21,1"),
+            Stroke = line, StrokeThickness = 0.7,
+        });
+        var body = new Border
+        {
+            Width = 2.2, Height = 13, CornerRadius = new CornerRadius(1.1),
+            Background = line,
+        };
+        Canvas.SetLeft(body, 13.9);
+        Canvas.SetTop(body, 8);
+        wing.Children.Add(body);
+        g.Children.Add(wing);
+        return g;
+    }
+
+    // 0.20.0 · linen system: a matte brass flower-bud clasp gripping the card's top edge.
+    UIElement BuildClasp(ClipItem item, ThemePalette p)
+    {
+        var g = new Grid
+        {
+            Width = 16, Height = PegDrop,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+        };
+        if (item.IsSticky)
+        {
+            var pin = new Border
+            {
+                Width = 11, Height = 11, CornerRadius = new CornerRadius(5.5),
+                Background = Theme.Vertical(Theme.Mix(p.ClaspA, Colors.White, 0.35), p.ClaspB),
+                BorderBrush = Theme.B(p.ClaspShade), BorderThickness = new Thickness(0.8),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, 1),
+                Child = new Border
+                {
+                    Width = 3.5, Height = 3.5, CornerRadius = new CornerRadius(1.75),
+                    BorderBrush = Theme.B(Theme.Mix(p.ClaspShade, Colors.White, 0.4)), BorderThickness = new Thickness(0.8),
+                },
+            };
+            g.Children.Add(pin);
+            return g;
+        }
+        Color top = item.Pinned ? p.ClaspPin : p.ClaspA;
+        Color bottom = item.Pinned ? Theme.Mix(p.ClaspPin, Colors.Black, 0.25) : p.ClaspB;
+        var clasp = new Canvas { Width = 16, Height = PegDrop };
+        var edge = Theme.B(p.ClaspShade);
+        clasp.Children.Add(new System.Windows.Shapes.Path // two side petals gripping the card
+        {
+            Data = Geometry.Parse("M 8,9 C 3,10 1,14 2,19 C 5,19 7,15 8,9 Z M 8,9 C 13,10 15,14 14,19 C 11,19 9,15 8,9 Z"),
+            Fill = Theme.B(bottom), Stroke = edge, StrokeThickness = 0.6,
+        });
+        clasp.Children.Add(new System.Windows.Shapes.Path // matte brass bud
+        {
+            Data = Geometry.Parse("M 8,0 C 11,0 12,4 12,9 C 12,13 10,15 8,15 C 6,15 4,13 4,9 C 4,4 5,0 8,0 Z"),
+            Fill = Theme.Vertical(Theme.Mix(top, Colors.White, 0.3), bottom),
+            Stroke = edge, StrokeThickness = 0.7,
+        });
+        clasp.Children.Add(new Border // specular edge
+        {
+            Width = 1.4, Height = 6, CornerRadius = new CornerRadius(0.7),
+            Background = Theme.B(Theme.Mix(top, Colors.White, 0.65)),
+            Margin = new Thickness(5.4, 2.5, 0, 0),
+        });
+        g.Children.Add(clasp);
+        return g;
     }
 
     // ---- 0.18.0 · key terms -------------------------------------------------
@@ -522,17 +651,17 @@ sealed class CardView : Grid
         {
             var chip = new Border
             {
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(4, 1, 4, 1),
-                Margin = new Thickness(0, 0, 2, 1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(5, 2, 5, 2),
+                Margin = new Thickness(0, 0, 3, 1),
                 Background = Theme.B(Theme.WithAlpha(ink, 0x1C)),
                 BorderBrush = Theme.B(Theme.WithAlpha(dim, 0x55)),
                 BorderThickness = new Thickness(0.5),
                 Cursor = Cursors.Hand,
                 Child = new TextBlock
                 {
-                    Text = word, FontSize = 9.5, Foreground = Theme.B(ink),
-                    TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 48,
+                    Text = word, FontSize = 10, Foreground = Theme.B(ink),
+                    TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 64,
                 },
             };
             // Swallow the press so the card's drag / hold / take gestures never fire,
@@ -589,7 +718,7 @@ sealed class CardView : Grid
             case ClipKind.Image:
             {
                 frame.Background = CardBg(false);
-                frame.Padding = new Thickness(4);
+                frame.Padding = new Thickness(5);
                 var g = new Grid { Background = Theme.B(p.CodeB) };
                 g.Children.Add(new Image { Source = Thumbs.LoadFull(item.ImagePath!, 200), Stretch = Stretch.UniformToFill });
                 return g;
@@ -597,7 +726,7 @@ sealed class CardView : Grid
             case ClipKind.Code:
             {
                 frame.Background = CardBg(false);
-                frame.Padding = new Thickness(10, 8, 10, 6);
+                frame.Padding = new Thickness(12, 10, 12, 8);
                 var lines = (item.Text ?? "").Replace("\r\n", "\n").Split('\n');
                 var preview = string.Join("\n", lines.SkipWhile(l => l.Trim().Length == 0).Take(8)).Replace("\t", "    ");
                 var dots = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
@@ -612,7 +741,7 @@ sealed class CardView : Grid
             case ClipKind.Link:
             {
                 frame.Background = CardBg(false);
-                frame.Padding = new Thickness(10, 9, 10, 8);
+                frame.Padding = new Thickness(12, 10, 12, 9);
                 bool mail = item.Text!.Trim().StartsWith("mailto:", StringComparison.OrdinalIgnoreCase);
                 var (domain, rest) = SplitLink(item.Text!.Trim());
                 var head = new DockPanel();
@@ -637,7 +766,7 @@ sealed class CardView : Grid
                 head.Children.Add(icon);
                 head.Children.Add(new TextBlock
                 {
-                    Text = domain, FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+                    Text = domain, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
                     TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Theme.B(ink),
                 });
                 var stack = new StackPanel();
@@ -645,14 +774,22 @@ sealed class CardView : Grid
                 var linkChips = BuildKeywordRow(item, ink, dim);
                 stack.Children.Add(new TextBlock
                 {
-                    Text = rest, FontSize = 11, Margin = new Thickness(0, 5, 0, 0),
-                    MaxHeight = linkChips == null ? 30 : 15,
+                    Text = rest, FontSize = 11.5, Margin = new Thickness(0, 5, 0, 0),
+                    MaxHeight = linkChips == null ? 40 : 18,
                     TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Theme.B(dim),
                 });
                 if (linkChips != null)
                 {
-                    linkChips.Margin = new Thickness(0, 3, 0, 0);
-                    stack.Children.Add(linkChips);
+                    // Same hairline + breathing room as the text / code / sticky footers,
+                    // so the chips never crowd the URL line above them.
+                    stack.Children.Add(new Border
+                    {
+                        BorderThickness = new Thickness(0, 0.5, 0, 0),
+                        BorderBrush = Theme.B(Theme.P.Line),
+                        Margin = new Thickness(0, 6, 0, 0),
+                        Padding = new Thickness(0, 7, 0, 0),
+                        Child = linkChips,
+                    });
                 }
                 return stack;
             }
@@ -660,7 +797,7 @@ sealed class CardView : Grid
             {
                 // 色值卡不染色：外框跟随主题，内部是复制到的真实颜色。
                 frame.Background = CardBg(false);
-                frame.Padding = new Thickness(5);
+                frame.Padding = new Thickness(6);
                 var dock = new DockPanel();
                 var label = new TextBlock
                 {
@@ -682,7 +819,7 @@ sealed class CardView : Grid
             case ClipKind.Files:
             {
                 frame.Background = CardBg(true);
-                frame.Padding = new Thickness(9, 8, 10, 8);
+                frame.Padding = new Thickness(11, 9, 11, 9);
                 var files = item.Files ?? new();
                 var first = files.FirstOrDefault() ?? "";
                 UIElement icon = Thumbs.FileIcon(first) is { } src
@@ -728,7 +865,7 @@ sealed class CardView : Grid
                 frame.Background = tinted ? CardBg(true) : Theme.Vertical(n.top, n.bottom);
                 frame.BorderBrush = Theme.B(tinted ? border : n.border);
                 frame.CornerRadius = new CornerRadius(4);
-                frame.Padding = new Thickness(11, 8, 11, 7);
+                frame.Padding = new Thickness(12, 10, 12, 8);
                 var text = (item.Text ?? "").Trim().Replace("\r\n", "\n").Replace('\t', ' ');
                 if (text.Length > 240) text = text[..240] + "…";
 
@@ -753,14 +890,20 @@ sealed class CardView : Grid
                 dock.Children.Add(head);
                 if (BuildKeywordRow(item, nInk, nDim) is { } noteChips)
                 {
-                    noteChips.Margin = new Thickness(0, 4, 0, 0);
-                    DockPanel.SetDock(noteChips, Dock.Bottom);
-                    dock.Children.Add(noteChips);
+                    var noteChipHost = new Border
+                    {
+                        BorderThickness = new Thickness(0, 0.5, 0, 0),
+                        BorderBrush = Theme.B(Theme.WithAlpha(nDim, 0x55)),
+                        Padding = new Thickness(0, 4, 0, 0),
+                        Child = noteChips,
+                    };
+                    DockPanel.SetDock(noteChipHost, Dock.Bottom);
+                    dock.Children.Add(noteChipHost);
                 }
                 var noteBody = new TextBlock
                 {
                     Text = text.Length == 0 ? S.StickyEmpty : text,
-                    FontSize = 12, LineHeight = 16.5,
+                    FontSize = 12.5, LineHeight = 18,
                     TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis,
                     Foreground = Theme.B(nInk),
                     Opacity = text.Length == 0 ? 0.65 : 1,
@@ -784,7 +927,7 @@ sealed class CardView : Grid
             default:
             {
                 frame.Background = CardBg(true);
-                frame.Padding = new Thickness(11, 9, 11, 6);
+                frame.Padding = new Thickness(12, 10, 12, 8);
                 var text = (item.Text ?? "").Trim().Replace("\r\n", "\n").Replace('\t', ' ');
                 if (text.Length > 300) text = text[..300];
                 var paper = Note(text, string.Format(S.Chars, (item.Text ?? "").Length), Theme.B(ink), Theme.B(dim),
@@ -804,21 +947,17 @@ sealed class CardView : Grid
             DockPanel.SetDock(header, Dock.Top);
             dock.Children.Add(header);
         }
+        // The old "Aa" rich-text badge is gone: its meaning now lives in the card tooltip.
         var foot = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
-        if (rich)
-        {
-            var tag = new Border
-            {
-                CornerRadius = new CornerRadius(4),
-                Background = B(0, 0, 0, 0x10),
-                Padding = new Thickness(4, 0, 4, 0),
-                Child = new TextBlock { Text = "Aa", FontSize = 9, FontWeight = FontWeights.SemiBold, Foreground = dim },
-            };
-            DockPanel.SetDock(tag, Dock.Left);
-            foot.Children.Add(tag);
-        }
         if (keywords != null)
-            foot.Children.Add(keywords); // char/line count moved to the tooltip
+            // 0.19.0 · a hairline separates the chip row from the body text.
+            foot.Children.Add(new Border
+            {
+                BorderThickness = new Thickness(0, 0.5, 0, 0),
+                BorderBrush = Theme.B(Theme.P.Line),
+                Padding = new Thickness(0, 4, 0, 0),
+                Child = keywords,
+            }); // char/line count moved to the tooltip
         else
             foot.Children.Add(new TextBlock { Text = footer, FontSize = 10, Foreground = dim, HorizontalAlignment = HorizontalAlignment.Right });
         DockPanel.SetDock(foot, Dock.Bottom);
@@ -827,8 +966,8 @@ sealed class CardView : Grid
         {
             Text = text,
             Foreground = fg,
-            FontSize = mono ? 10.5 : 12,
-            LineHeight = mono ? 14 : 16.5,
+            FontSize = mono ? 11 : 12.5,
+            LineHeight = mono ? 15 : 18,
             TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };

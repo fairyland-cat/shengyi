@@ -59,12 +59,14 @@ sealed class Settings
     public string ThemeName { get; set; } = "soft";        // soft | silver | linen | porcelain | graphite
     public string Accent { get; set; } = "blue";           // blue | terra | mint | navy
     public string CardColor { get; set; } = "auto";        // auto, or a #RRGGBB card colour
-    public int RopeSag { get; set; } = 4;                  // 0..48, the rope's dip in DIPs
+    public int RopeSag { get; set; } = 14;                 // 0..48, the horizontal arc's dip in DIPs (0.20.0)
     public int CardSizePercent { get; set; } = 100;        // 70..150
-    // 0.14.0 · visual styles only. Geometry (Sag / PegDrop / card positions) is unchanged so
-    // switching styles can never move a card or change the hit area.
-    public string LineStyle { get; set; } = LineStyles.Hemp; // hemp | thread | dashed
-    public string PegStyle { get; set; } = PegStyles.Wood;   // wood | metal | dot
+    // 0.20.0 · two full visual systems replace the old rope / peg style pairs.
+    public string Ornament { get; set; } = Ornaments.Botanical; // botanical | linen
+    // 0.14.0 fields are retained so older settings.json files deserialize cleanly; they are
+    // migrated to Ornament on load and are no longer exposed in the UI.
+    public string LineStyle { get; set; } = LineStyles.Hemp;
+    public string PegStyle { get; set; } = PegStyles.Wood;
 
     // 0.7.0 · colour cards by content type and splice the rope's gradient from the cards
     // currently hanging in the viewport. Defaults keep an upgraded install looking exactly
@@ -105,6 +107,7 @@ sealed class Settings
             var s = new Settings();
             int bad = JsonRobust.MergeObject(json, s);   // one bad field no longer resets all fields
             s.MigrateLegacyWindow(json);
+            s.MigrateOrnament(json);
             if (bad > 0)
             {
                 LoadRecovered = true;
@@ -126,6 +129,18 @@ sealed class Settings
     // 7 minutes. A file that already has the new key (or neither key) is left alone.
     void MigrateLegacyWindow(string json) =>
         FreqWindowMinutes = FreqWindow.FromLegacyJson(json, FreqWindowMinutes);
+
+    // 0.20.0 · a save with no "Ornament" key comes from 0.19.0 or earlier. Map thin/dashed
+    // rope or metal/dot peg to the restrained linen system; otherwise use the botanical one.
+    void MigrateOrnament(string json)
+    {
+        if (json.Contains("\"Ornament\"", StringComparison.OrdinalIgnoreCase)) return;
+        bool restrained = json.Contains("\"dashed\"", StringComparison.OrdinalIgnoreCase)
+            || json.Contains("\"thread\"", StringComparison.OrdinalIgnoreCase)
+            || json.Contains("\"metal\"", StringComparison.OrdinalIgnoreCase)
+            || json.Contains("\"dot\"", StringComparison.OrdinalIgnoreCase);
+        Ornament = restrained ? Ornaments.Linen : Ornaments.Botanical;
+    }
 
     public void Save() => AtomicFile.WriteText(FilePath,
         JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));

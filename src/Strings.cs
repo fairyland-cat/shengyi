@@ -175,24 +175,30 @@ static class S
 
     // Appearance
     public static string SectionAppearance => T("Appearance", "外观");
-    public static string ThemeTitle => T("Theme", "主题");
-    public static string ThemeNote => T("Base palette for windows, pegs, colour chips and photos; also the rope when its gradient is off", "窗口、夹子、色值卡与图片卡的底层配色；绳子渐变关闭时也决定绳子基色");
+    public static string OrnamentTitle => T("Hanging style", "挂饰体系");
+    public static string OrnamentNote => T("Botanical vine with butterflies, or woven linen ribbon with brass petal clasps", "花藤与停驻蝴蝶，或亚麻织带与黄铜花瓣卡扣；两套完整视觉体系");
+    public static string[] OrnamentNames => new[]
+    {
+        T("Botanical vine & butterflies", "花藤与蝶"), T("Linen ribbon & brass clasps", "亚麻与铜扣"),
+    };
+    public static string ThemeTitle => T("Colour theme", "配色主题");
+    public static string ThemeNote => T("Seven material palettes for paper, foliage, ribbon, brass and windows", "纸卡、枝叶、织带、黄铜与窗口的七套材质配色");
     public static string[] ThemeNames => new[]
     {
         T("Warm", "暖纸"), T("Silver", "冷银"), T("Linen", "亚麻"), T("Porcelain", "瓷白"), T("Graphite", "石墨"),
-        T("Midnight ink", "暗夜墨色"), T("Cyberpunk", "赛博朋克"),
+        T("Midnight ink", "暗夜墨色"), T("Blueprint", "蓝图"),
     };
     public static string LineStyleTitle => T("Clothesline", "晾衣绳");
     public static string LineStyleNote => T("Rope stroke only; the sag and card positions stay the same", "只改变绳子的笔触，弧垂与卡片位置不变");
     public static string[] LineStyleNames => new[]
     {
-        T("Hemp rope", "麻绳"), T("Thin thread", "细线"), T("Dashed", "虚线"),
+        T("Braided hemp", "麻绳"), T("Thin thread", "细线"), T("Stitched", "缝线"),
     };
     public static string PegStyleTitle => T("Pegs", "夹子");
     public static string PegStyleNote => T("Pinned cards and sticky notes keep their own distinct look", "固定卡片与便签仍保留各自的区分样式");
     public static string[] PegStyleNames => new[]
     {
-        T("Wooden peg", "木夹"), T("Metal clip", "金属夹"), T("Minimal dot", "极简圆点"),
+        T("Wooden peg", "木夹"), T("Metal clip", "金属夹"), T("Magnetic dot", "磁吸圆扣"),
     };
     public static string AccentTitle => T("Accent", "强调色");
     public static string AccentNote => T("Selection ring, link icons and switches", "选中环、链接图标与开关");
@@ -214,15 +220,15 @@ static class S
     // 0.7.0 · content-tinted cards + spliced rope
     public static string SectionTints => T("Content colours", "按类型配色");
     public static string TintSchemeTitle => T("Card palette", "卡片配色方案");
-    public static string TintSchemeNote => T("Layered on the theme: tints text/link/code/file/note cards; windows, pegs, colour chips and photos still follow the theme", "叠在主题之上：只给文字 / 链接 / 代码 / 文件 / 便签上色；窗口、夹子、色值卡与图片卡仍由主题决定");
+    public static string TintSchemeNote => T("Layered on the theme: tints text/link/code/file/note cards; windows, ornaments, colour chips and photos still follow the theme", "叠在主题之上：只给文字 / 链接 / 代码 / 文件 / 便签上色；窗口、挂饰、色值卡与图片卡仍由主题决定");
     public static string TintSchemeOff => T("Off (classic look)", "关闭（保持旧配色）");
-    public static string TintRopeTitle => T("Rope gradient", "绳子拼接渐变");
-    public static string TintRopeNote => T("Dye only the stretches where cards hang; bare rope stays hemp-coloured", "只染挂着卡片的绳段，空绳段保持麻绳本色");
+    public static string TintRopeTitle => T("Arc gradient", "挂饰拼接渐变");
+    public static string TintRopeNote => T("Dye only the stretches where cards hang; bare stretches keep the material colour", "只染挂着卡片的弧段，空弧段保持材质本色");
     public static string TintModeTitle => T("Gradient style", "渐变方式");
     public static string TintModeSmooth => T("Smooth", "平滑过渡");
     public static string TintModeBanded => T("Banded", "硬边拼接");
     public static string TintStrengthTitle => T("Tint strength", "染色强度");
-    public static string TintStrengthNote => T("How much of the card colour reaches the rope", "卡片颜色渗到绳子上的比例");
+    public static string TintStrengthNote => T("How much of the card colour reaches the vine or ribbon", "卡片颜色渗到花藤或织带上的比例");
     public static string TintStickyTitle => T("Tint sticky notes", "便签也按类型着色");
     public static string TintStickyNote => T("Otherwise notes keep the paper colour you picked", "关闭时便签保留你选的纸色");
     public static string TintFineTitle => T("Split file colours", "文件按类别细分");
@@ -234,9 +240,9 @@ static class S
         T("Text", "文字"), T("Link", "链接"), T("Code", "代码"), T("File", "文件"), T("Note", "便签"),
     };
 
-    public static string SectionGeometry => T("Line & cards", "绳子与卡片");
-    public static string RopeSagTitle => T("Rope sag", "绳子弧度");
-    public static string RopeSagNote => T("How far the rope dips in the middle; cards follow it", "绳子中部的下垂量，卡片会跟着弧线");
+    public static string SectionGeometry => T("Arc & cards", "挂饰与卡片");
+    public static string RopeSagTitle => T("Arc sag", "挂饰弧度");
+    public static string RopeSagNote => T("How far the vine or ribbon dips in the middle; cards follow it", "花藤或织带中部的下垂量，卡片会跟着弧线");
     public static string CardSizeTitle => T("Card size", "卡片大小");
     public static string CardSizeNote => T("Scales every card and its spacing", "等比缩放所有卡片与间距");
     public static string PreviewTitle => T("Preview", "预览");
@@ -304,6 +310,7 @@ static class S
     public static string KeywordsCount => T("Terms per card", "每卡词数");
     public static string KeywordsUnit => T("words", "个");
     public static string KeywordsTip => T("Key terms: {0}", "核心分词：{0}");
+    public static string RichTip => T("Rich text (HTML/RTF) · right-click for plain-text paste", "富文本（HTML/RTF）· 右键可纯文本粘贴");
     public static string KeywordCopied => T("Copied term", "已复制分词");
     public static string QuickLookFrom => T("From {0}", "来自 {0}");
     public static string QuickLookTags => T("Tags {0}", "标签 {0}");

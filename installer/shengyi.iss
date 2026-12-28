@@ -5,7 +5,7 @@
 
 #define AppName "绳忆"
 #ifndef AppVersion
-  #define AppVersion "0.18.0"
+  #define AppVersion "0.20.0"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish"

@@ -513,18 +513,11 @@ sealed class SettingsWindow : ChromeWindow
             Padding = new Thickness(7, 5, 7, 5),
             HorizontalAlignment = HorizontalAlignment.Left,
         };
-        var lineBox = StyleBox(S.LineStyleNames,
-            Math.Max(0, Array.IndexOf(LineStyles.Names, LineStyles.Normalize(Result.LineStyle))));
-        lineBox.SelectionChanged += (_, _) =>
+        var ornamentBox = StyleBox(S.OrnamentNames,
+            Math.Max(0, Array.IndexOf(Ornaments.Names, Ornaments.Normalize(Result.Ornament))));
+        ornamentBox.SelectionChanged += (_, _) =>
         {
-            Result.LineStyle = LineStyles.Names[Math.Clamp(lineBox.SelectedIndex, 0, LineStyles.Names.Length - 1)];
-            Refresh();
-        };
-        var pegBox = StyleBox(S.PegStyleNames,
-            Math.Max(0, Array.IndexOf(PegStyles.Names, PegStyles.Normalize(Result.PegStyle))));
-        pegBox.SelectionChanged += (_, _) =>
-        {
-            Result.PegStyle = PegStyles.Names[Math.Clamp(pegBox.SelectedIndex, 0, PegStyles.Names.Length - 1)];
+            Result.Ornament = Ornaments.Names[Math.Clamp(ornamentBox.SelectedIndex, 0, Ornaments.Names.Length - 1)];
             Refresh();
         };
 
@@ -652,9 +645,8 @@ sealed class SettingsWindow : ChromeWindow
         var cardColorRow = Stacked(S.CardColorTitle, S.CardColorNote, cardSwatches);
         cardColorHint = cardColorRow.Children.Count > 1 ? cardColorRow.Children[1] as TextBlock : null;
         left.Children.Add(Spaced(Card(S.SectionAppearance,
+            Stacked(S.OrnamentTitle, S.OrnamentNote, ornamentBox),
             Stacked(S.ThemeTitle, S.ThemeNote, themeBox),
-            Stacked(S.LineStyleTitle, S.LineStyleNote, lineBox),
-            Stacked(S.PegStyleTitle, S.PegStyleNote, pegBox),
             Stacked(S.AccentTitle, S.AccentNote, accentSwatches),
             cardColorRow,
             Row(S.CardColorCustom, null, hexField))));
@@ -703,7 +695,9 @@ sealed class SettingsWindow : ChromeWindow
             Stacked(S.NoteColorTitle, S.NoteColorNote, noteSwatches))));
         right.Children.Add(Spaced(Card(S.SectionDiagnostics,
             Row(S.DiagEnabledTitle, S.DiagEnabledNote, diagOn),
-            Row(S.DiagLevelTitle, S.DiagLevelNote, diagLevel),
+            // Three-option Segmented is wider than the description column; stacking keeps both
+            // the note and every option fully visible instead of squeezing the * column to zero.
+            Stacked(S.DiagLevelTitle, S.DiagLevelNote, diagLevel),
             Row(S.DiagClearTitle, S.DiagPrivacyNote, diagClear))));
 
         var columns = new Grid { Margin = new Thickness(36, 0, 36, 0) };
